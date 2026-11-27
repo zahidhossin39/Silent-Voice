@@ -168,7 +168,13 @@ mod tests {
             }
             println!("flag was {flag}; before wake: {before:?}; pinged {pinged}; after: {after:?}");
             let _ = edge.kill();
-            let _ = std::process::Command::new("taskkill").args(["/F", "/T", "/PID", &edge.id().to_string()]).output();
+            // Edge hands the launch to another process; kill by profile folder.
+            let script = format!(
+                "Get-CimInstance Win32_Process -Filter \"name='msedge.exe'\" | Where-Object {{ $_.CommandLine -like '*{}*' }} | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force }}",
+                profile.file_name().unwrap().to_string_lossy()
+            );
+            let _ = std::process::Command::new("powershell").args(["-NoProfile", "-Command", &script]).output();
+            std::thread::sleep(Duration::from_millis(500));
             if flag != 0 {
                 let _ = SystemParametersInfoW(SPI_SETSCREENREADER, 1, None, SPIF_SENDCHANGE);
             }

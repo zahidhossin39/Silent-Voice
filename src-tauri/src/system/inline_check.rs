@@ -13,7 +13,6 @@
 use super::squiggle::{OverlayAction, SquiggleInfo};
 use crate::proofread;
 use crate::AppState;
-use enigo::{Direction::Release, Enigo, Key, Keyboard, Settings as EnigoSettings};
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::Mutex;
@@ -1074,10 +1073,11 @@ fn poll_once(
 }
 
 /// Replace the flagged char range in the focused field with the clicked
-/// suggestion: select the range via UIA, then type the replacement (typed
-/// text replaces a selection — preserves the app's undo stack and never
-/// touches the clipboard). The popup is WS_EX_NOACTIVATE, so the target
-/// field still owns focus and receives the synthetic input.
+/// suggestion. Only the characters that differ are touched (`smallest_edit`):
+/// that range is selected via UIA, the selection is confirmed, and the new
+/// text goes in as one atomic SendInput batch (pasted when long). Typed text
+/// replaces a selection, which keeps the app's undo stack. The popup is
+/// WS_EX_NOACTIVATE, so the target field still owns focus.
 fn apply_fix(
     automation: &IUIAutomation,
     start: usize,
@@ -1085,6 +1085,7 @@ fn apply_fix(
     expected: &str,
     replacement: &str,
 ) -> Result<(), String> {
+    let began = Instant::now();
     unsafe {
         let el: IUIAutomationElement = automation
             .GetFocusedElement()
@@ -1116,33 +1117,73 @@ fn apply_fix(
             ));
         }
 
-        let r = range_for(&doc, &chars, start, end)
+        let (from, to, insert) = super::fix_input::smallest_edit(expected, replacement);
+        if from == to && insert.is_empty() {
+            return Ok(()); // suggestion equals the text
+        }
+        let r = range_for(&doc, &chars, start + from, start + to)
             .ok_or("could not build a verified range for the fix")?;
-        r.Select().map_err(|e| format!("select failed: {e}"))?;
+        let confirmed_ms = select_confirmed(&pattern, &r)?;
 
-        // Let the selection settle before the synthetic keystrokes arrive
-        // (Chromium applies UIA selections asynchronously).
-        std::thread::sleep(Duration::from_millis(40));
-        let mut enigo =
-            Enigo::new(&EnigoSettings::default()).map_err(|e| e.to_string())?;
-        // A physically held Ctrl/Shift/Alt would turn the typed chars into
-        // shortcuts — release them before typing.
-        for key in [Key::Control, Key::Shift, Key::Alt] {
-            let _ = enigo.key(key, Release);
-        }
-        
-        if replacement.is_empty() {
-            enigo.key(Key::Delete, enigo::Direction::Click).map_err(|e| e.to_string())?;
+        let how = if insert.is_empty() {
+            super::fix_input::delete_selection()?;
+            "delete"
+        } else if insert.chars().count() > super::fix_input::PASTE_OVER_CHARS {
+            super::paste::paste_at_cursor(&insert)?;
+            "paste"
         } else {
-            // Type char-by-char with a small gap: web apps drop synthetic input
-            // that arrives faster than their event loop reconciles.
-            for ch in replacement.chars() {
-                enigo.text(&ch.to_string()).map_err(|e| e.to_string())?;
-                std::thread::sleep(Duration::from_millis(8));
-            }
-        }
+            super::fix_input::type_text(&insert)?;
+            "typed"
+        };
+        crate::logging::log_info(
+            "inline_check",
+            &format!(
+                "fix applied: {} of {} chars changed ({how}), selection confirmed after {}, {}ms total",
+                to - from,
+                expected.chars().count(),
+                confirmed_ms.map_or("no check".into(), |ms| format!("{ms}ms")),
+                began.elapsed().as_millis()
+            ),
+        );
         Ok(())
     }
+}
+
+/// Select `r` and wait until the app reports that exact selection (Chromium
+/// applies UIA selections asynchronously). Never type into an unconfirmed
+/// selection: the text would land in the wrong place. Returns how long it
+/// took, or None if the app can't report its selection (then a short wait
+/// stands in, as before).
+unsafe fn select_confirmed(
+    pattern: &IUIAutomationTextPattern,
+    r: &IUIAutomationTextRange,
+) -> Result<Option<u128>, String> {
+    let t0 = Instant::now();
+    r.Select().map_err(|e| format!("select failed: {e}"))?;
+    for (i, delay) in [0u64, 25, 50, 100, 200].into_iter().enumerate() {
+        std::thread::sleep(Duration::from_millis(delay));
+        let sel = match pattern.GetSelection() {
+            Ok(s) => s,
+            Err(_) if i == 0 => {
+                std::thread::sleep(Duration::from_millis(40));
+                return Ok(None);
+            }
+            Err(_) => continue,
+        };
+        let same = sel.Length().ok() == Some(1)
+            && sel.GetElement(0).is_ok_and(|cur| {
+                r.CompareEndpoints(TextPatternRangeEndpoint_Start, &cur, TextPatternRangeEndpoint_Start) == Ok(0)
+                    && r.CompareEndpoints(TextPatternRangeEndpoint_End, &cur, TextPatternRangeEndpoint_End) == Ok(0)
+            });
+        if same {
+            return Ok(Some(t0.elapsed().as_millis()));
+        }
+        // Lost (the app or the user moved the caret): ask again.
+        if delay >= 50 {
+            let _ = r.Select();
+        }
+    }
+    Err("the selection never landed on the text to fix".into())
 }
 
 /// The range to proofread: the VISIBLE portion of the text (item 8 — reading
@@ -1442,6 +1483,7 @@ unsafe fn resolve_text_element(automation: &IUIAutomation, el: &IUIAutomationEle
 
 #[cfg(test)]
 mod verify_tests {
+    use super::*;
     /// Real paste into a throwaway WinForms text box, then read it back.
     #[test]
     #[ignore] // opens a window and sends Ctrl+V
@@ -1464,7 +1506,7 @@ mod verify_tests {
     #[test]
     #[ignore] // opens a window and sends Ctrl+A / Ctrl+V
     fn learns_a_corrected_word_from_a_real_field() {
-        let form = "Add-Type -A System.Windows.Forms; $f=New-Object Windows.Forms.Form; $t=New-Object Windows.Forms.RichTextBox; $t.Dock='Fill'; $f.Controls.Add($t); $f.TopMost=$true; $f.Add_Shown({$f.Activate(); $t.Focus()}); [void]$f.ShowDialog()";
+        let form = "Add-Type -A PresentationFramework; $w=New-Object Windows.Window; $w.Width=700; $w.Height=200; $w.Topmost=$true; $t=New-Object Windows.Controls.TextBox; $t.FontSize=20; $t.Text='I has teh apple and a apple.'; $w.Content=$t; $w.Add_ContentRendered({$w.Activate(); [void]$t.Focus()}); [void]$w.ShowDialog()";
         let mut child = std::process::Command::new("powershell").args(["-NoProfile", "-Command", form]).spawn().unwrap();
         std::thread::sleep(std::time::Duration::from_millis(2500));
         let pasted = "Please ask cloud code about the jet sap animation, it needs a fix.";
@@ -1491,6 +1533,141 @@ mod verify_tests {
         assert_eq!(spans, vec!["Claude Code", "GSAP"]);
         super::forget_learned("claude code");
         assert_eq!(super::learned_issues(&field).len(), 1, "Add/Dismiss clears it");
+    }
+
+
+    /// Test-only: Edge hands the launch over to another process, so kill
+    /// every msedge.exe using the throwaway profile, then delete it.
+    fn kill_edge_profile(profile: &std::path::Path) {
+        let script = format!(
+            "Get-CimInstance Win32_Process -Filter \"name='msedge.exe'\" | Where-Object {{ $_.CommandLine -like '*{}*' }} | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }}",
+            profile.file_name().unwrap().to_string_lossy()
+        );
+        let _ = std::process::Command::new("powershell").args(["-NoProfile", "-Command", &script]).output();
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let _ = std::fs::remove_dir_all(profile);
+    }
+
+    /// Test-only: put the process's visible top-level window in front. A
+    /// background process may not take the foreground, so borrow the input
+    /// queue of the window that has it.
+    fn bring_to_front(pid: u32) -> HWND {
+        use windows::Win32::Foundation::{BOOL, LPARAM};
+        use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            BringWindowToTop, EnumWindows, IsWindowVisible, SetForegroundWindow, ShowWindow, SW_RESTORE,
+        };
+        unsafe extern "system" fn each(h: HWND, lp: LPARAM) -> BOOL {
+            let want = &mut *(lp.0 as *mut (u32, HWND));
+            let mut p = 0u32;
+            GetWindowThreadProcessId(h, Some(&mut p));
+            let mut cls = [0u16; 64];
+            let n = windows::Win32::UI::WindowsAndMessaging::GetClassNameW(h, &mut cls).max(0) as usize;
+            let main = String::from_utf16_lossy(&cls[..n]).starts_with("Chrome_WidgetWin");
+            if p == want.0 && main && IsWindowVisible(h).as_bool() {
+                want.1 = h;
+                return false.into();
+            }
+            true.into()
+        }
+        unsafe {
+            let mut want = (pid, HWND::default());
+            let _ = EnumWindows(Some(each), LPARAM(&mut want as *mut _ as isize));
+            let target = want.1;
+            assert!(!target.is_invalid(), "no window for pid {pid}");
+            let fg_thread = GetWindowThreadProcessId(GetForegroundWindow(), None);
+            let me = GetCurrentThreadId();
+            let _ = AttachThreadInput(me, fg_thread, true);
+            let _ = ShowWindow(target, SW_RESTORE);
+            let _ = BringWindowToTop(target);
+            let _ = SetForegroundWindow(target);
+            let _ = AttachThreadInput(me, fg_thread, false);
+            target
+        }
+    }
+
+    /// Test-only: give keyboard focus to the edit box in `top` whose text
+    /// starts with `prefix` (skips the browser's address bar).
+    fn focus_edit_with_text(top: HWND, prefix: &str) {
+        use windows::Win32::UI::Accessibility::{UIA_ControlTypePropertyId, UIA_EditControlTypeId};
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let uia: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).unwrap();
+            crate::system::chromium_a11y::wake(top);
+            let cond = uia
+                .CreatePropertyCondition(UIA_ControlTypePropertyId, &windows::core::VARIANT::from(UIA_EditControlTypeId.0))
+                .unwrap();
+            for _ in 0..25 {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                let Ok(root) = uia.ElementFromHandle(top) else { continue };
+                let Ok(all) = root.FindAll(TreeScope_Descendants, &cond) else { continue };
+                for i in 0..all.Length().unwrap_or(0) {
+                    let Ok(el) = all.GetElement(i) else { continue };
+                    let Ok(tp) = el.GetCurrentPattern(UIA_TextPatternId).and_then(|p| p.cast::<IUIAutomationTextPattern>()) else { continue };
+                    if tp.DocumentRange().and_then(|r| r.GetText(200)).is_ok_and(|t| t.to_string().starts_with(prefix)) {
+                        el.SetFocus().unwrap();
+                        return;
+                    }
+                }
+            }
+            let root = uia.ElementFromHandle(top);
+            let name = root.as_ref().ok().and_then(|r| r.CurrentName().ok()).map(|n| n.to_string());
+            let edits: Vec<String> = root
+                .ok()
+                .and_then(|r| r.FindAll(TreeScope_Descendants, &cond).ok())
+                .map(|all| {
+                    (0..all.Length().unwrap_or(0))
+                        .filter_map(|i| all.GetElement(i).ok()?.CurrentName().ok().map(|n| n.to_string()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            panic!("no edit box starting with {prefix:?}; window {top:?} {name:?}, edits {edits:?}");
+        }
+    }
+
+    /// Apply fixes the way a popup click does, reading offsets from the live text.
+    fn apply_fixes_to_focused_field() -> String {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let uia: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).unwrap();
+            let fix = |expected: &str, replacement: &str| {
+                let text: Vec<char> = super::focused_field_text().unwrap().chars().collect();
+                let s: String = text.iter().collect();
+                let at = s.find(expected).unwrap_or_else(|| panic!("{expected:?} not in {s:?}"));
+                let start = s[..at].chars().count();
+                super::apply_fix(&uia, start, start + expected.chars().count(), expected, replacement).unwrap();
+                std::thread::sleep(std::time::Duration::from_millis(400));
+            };
+            // Never touch whatever else has focus: act only on the test field.
+            let first = super::focused_field_text();
+            assert_eq!(first.as_deref().map(str::trim_end), Some("I has teh apple and a apple."), "the test field does not have focus");
+            fix("teh", "the"); // two letters retyped
+            fix("a apple.", "an apple."); // pure insertion
+            fix("I has", "I have, after a great deal of careful thought,"); // > 40 chars: pasted
+            fix(" and an apple", ""); // pure deletion
+            super::focused_field_text().unwrap().trim_end().to_string()
+        }
+    }
+
+    /// `cargo test --lib fixes_land -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn fixes_land_in_a_web_textarea() {
+        let profile = std::env::temp_dir().join(format!("sv-fix-test-{}", std::process::id()));
+        let mut edge = std::process::Command::new(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe")
+            .arg(format!("--user-data-dir={}", profile.display()))
+            .args(["--no-first-run", "--no-default-browser-check", "--new-window", "--inprivate"])
+            .arg("data:text/html,<textarea autofocus cols=60 rows=5>I has teh apple and a apple.</textarea>")
+            .spawn()
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_secs(5));
+        let top = bring_to_front(edge.id());
+        focus_edit_with_text(top, "I has teh apple");
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let got = std::panic::catch_unwind(apply_fixes_to_focused_field);
+        kill_edge_profile(&profile);
+        let _ = edge.kill();
+        assert_eq!(got.unwrap(), "I have, after a great deal of careful thought, the apple.");
     }
 
 }

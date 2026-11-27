@@ -22,6 +22,8 @@ pub mod hotkey;
 #[cfg(windows)]
 pub mod chromium_a11y;
 #[cfg(windows)]
+pub mod fix_input;
+#[cfg(windows)]
 pub mod inline_check;
 pub mod job;
 pub mod lint_worker;

@@ -159,6 +159,19 @@ still has no accessibility tree after 4 s, the old flag is turned on as a
 fallback (logged), and it is reset only if Silent Voice set it.
 WhatsApp without the flag is not re-verified yet.
 
+**Step 6 (2026-11-27).** A fix now changes only the characters that differ
+(`smallest_edit` in `system/fix_input.rs`: "teh"→"the" retypes 2 chars,
+"a"→"an" inserts 1). The selection is confirmed through UIA `GetSelection`
+with retries at 0/25/50/100/200 ms, and nothing is typed if it never lands.
+Text goes in as one `SendInput` batch, so real keystrokes can't interleave.
+Over 40 chars it is pasted, keeping the clipboard. Only modifiers that are
+really held get released (a stray Alt key-up can open a menu bar). The
+ignored test `fixes_land_in_a_web_textarea` applies a retype, an insertion,
+a 46-char paste and a deletion in a fresh Edge textarea; it passed in 4 of 4
+runs once Edge's sign-in popup was avoided. Win32 EDIT, WinForms RichTextBox
+and WPF TextBox expose no TextPattern, so the inline checker can't see them
+at all. That gap existed before this step.
+
 **Expected gain.** Steps 1-4 remove most of the per-tick work: about 2,000 COM
 calls/s go to almost none when idle, and the lint stops blocking the drawing.
 That is where "much faster" comes from. Step 0 will give the real before/after
