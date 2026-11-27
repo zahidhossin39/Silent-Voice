@@ -110,6 +110,37 @@ impl LintWorker {
     }
 }
 
+/// The one changed region between two texts: `old[start..old_end]` became
+/// `new[start..new_end]`; everything before and after it is unchanged.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TextEdit {
+    pub start: usize,
+    pub old_end: usize,
+    pub new_end: usize,
+}
+
+impl TextEdit {
+    pub fn between(old: &[char], new: &[char]) -> Self {
+        let start = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+        // Capped so prefix and suffix never overlap ("a b" -> "a a b").
+        let max_suffix = old.len().min(new.len()) - start;
+        let suffix = old
+            .iter()
+            .rev()
+            .zip(new.iter().rev())
+            .take(max_suffix)
+            .take_while(|(a, b)| a == b)
+            .count();
+        Self { start, old_end: old.len() - suffix, new_end: new.len() - suffix }
+    }
+
+    /// Typing or a paste changes a small part of the old text. Scrolling a
+    /// visible-range field, or replacing everything, changes most of it.
+    pub fn is_local(&self) -> bool {
+        self.old_end - self.start <= 64
+    }
+}
+
 /// Move issue offsets from `old` text to `new` text. Text before the edit and
 /// text after it are unchanged, so issues there stay valid (the ones after it
 /// shift by the length change); issues touching the edited part are dropped
@@ -118,17 +149,7 @@ pub fn rebase_issues(issues: &mut Vec<ProofIssue>, old: &[char], new: &[char]) {
     if old == new {
         return;
     }
-    let prefix = old.iter().zip(new).take_while(|(a, b)| a == b).count();
-    let max_suffix = old.len().min(new.len()) - prefix;
-    let suffix = old
-        .iter()
-        .rev()
-        .zip(new.iter().rev())
-        .take(max_suffix)
-        .take_while(|(a, b)| a == b)
-        .count();
-    let old_edit_end = old.len() - suffix;
-    let new_edit_end = new.len() - suffix;
+    let TextEdit { start: prefix, old_end: old_edit_end, new_end: new_edit_end } = TextEdit::between(old, new);
     // An edit touching a word (typing "s" right after "teh") changes that
     // word, so an issue ending exactly at the edit only survives if the
     // characters on both sides of the boundary are not word characters.
@@ -224,6 +245,17 @@ mod tests {
         let mut v = vec![issue(2, 3)];
         rebase_issues(&mut v, &chars("a b"), &chars("a a b"));
         assert_eq!(spans(&v), vec![(4, 5)]);
+    }
+
+    #[test]
+    fn typing_is_a_local_edit_but_scrolling_is_not() {
+        let typed = TextEdit::between(&chars("the cat sat"), &chars("the big cat sat"));
+        assert_eq!(typed, TextEdit { start: 4, old_end: 4, new_end: 8 });
+        assert!(typed.is_local());
+        // A visible-range field scrolled by one line: first line gone, a new one in.
+        let old = chars(&format!("{}\n{}", "a".repeat(80), "b".repeat(80)));
+        let new = chars(&format!("{}\n{}", "b".repeat(80), "c".repeat(80)));
+        assert!(!TextEdit::between(&old, &new).is_local());
     }
 
     #[test]

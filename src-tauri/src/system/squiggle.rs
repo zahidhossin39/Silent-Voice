@@ -564,6 +564,12 @@ static OVERLAY_HWND: AtomicIsize = AtomicIsize::new(0);
 /// How long after the last wheel tick the overlay stays suppressed.
 const SCROLL_HIDE_MS: u64 = 220;
 
+/// When the last wheel tick happened (0 = never), so the watcher can tell a
+/// scroll happened since its last full read.
+pub fn last_wheel_ms() -> u64 {
+    LAST_WHEEL_MS.load(Ordering::Relaxed)
+}
+
 fn scrolling_now() -> bool {
     let last = LAST_WHEEL_MS.load(Ordering::Relaxed);
     if last == 0 {

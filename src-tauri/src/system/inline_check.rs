@@ -14,11 +14,12 @@ use super::squiggle::{OverlayAction, SquiggleInfo};
 use crate::proofread;
 use crate::AppState;
 use enigo::{Direction::Release, Enigo, Key, Keyboard, Settings as EnigoSettings};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
-use super::lint_worker::{rebase_issues, LintResult, LintWorker};
+use super::lint_worker::{rebase_issues, LintResult, LintWorker, TextEdit};
+use super::win_events::WinEvents;
 use tauri::{AppHandle, Emitter, Manager};
 use windows::core::{implement, Interface};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, RECT};
@@ -64,6 +65,74 @@ const DEEP_IDLE_MS: u64 = 3000;
 const LINT_DEBOUNCE_MS: u64 = 100;
 /// How often the per-poll timing summary is written while a field is active.
 const STATS_EVERY: Duration = Duration::from_secs(10);
+/// For apps whose change notices (WinEvents) proved reliable: the longest gap
+/// between full reads of the field. Notices wake the loop sooner; this only
+/// catches a change an app forgot to announce.
+const SAFETY_NET_MS: u64 = 1000;
+/// A burst of change notices (a held key, an animated page) is read at most
+/// this often.
+const EVENT_MIN_GAP_MS: u64 = 30;
+
+/// What a full poll found about the text since the previous one.
+#[derive(Clone, Copy, PartialEq)]
+enum Change {
+    None,
+    /// First read of a field (nothing to compare with).
+    Fresh,
+    /// Typing or a paste: only `TextEdit` changed.
+    Edit(TextEdit),
+    /// Most of the text changed (a visible-range field scrolled, select-all).
+    Replaced,
+}
+
+type Rect4 = (f64, f64, f64, f64);
+
+/// One drawn issue whose position is checked each poll with a single COM call
+/// (GetBoundingRectangles on a range kept from an earlier poll). If it has not
+/// moved, the field did not scroll or move, so every cached position holds.
+struct Anchor {
+    range: IUIAutomationTextRange,
+    key: (usize, usize),
+    x: f64,
+    y: f64,
+}
+
+/// Underline positions from earlier polls, keyed by issue span. Reading one
+/// issue's rects costs about six cross-process calls, so re-reading every
+/// issue on every poll was most of the inline checker's cost.
+#[derive(Default)]
+struct RectCache {
+    field: (i32, i32, i32, i32),
+    rects: HashMap<(usize, usize), Vec<Rect4>>,
+    anchor: Option<Anchor>,
+}
+
+impl RectCache {
+    fn clear(&mut self) {
+        self.rects.clear();
+        self.anchor = None;
+    }
+
+    /// Text before the edit did not move; everything from the edit on did.
+    fn apply_edit(&mut self, e: &TextEdit) {
+        self.rects.retain(|k, _| k.1 <= e.start);
+        if self.anchor.as_ref().is_some_and(|a| a.key.1 > e.start) {
+            self.anchor = None;
+        }
+    }
+
+    /// True if the anchor moved, left the view, or can no longer be read.
+    /// False when there is no anchor.
+    unsafe fn anchor_moved(&self) -> bool {
+        let Some(a) = &self.anchor else { return false };
+        match a.range.GetBoundingRectangles() {
+            Ok(sa) => !read_rects(sa)
+                .first()
+                .is_some_and(|f| (f.0 - a.x).abs() <= 1.0 && (f.1 - a.y).abs() <= 1.0),
+            Err(_) => true,
+        }
+    }
+}
 
 /// Per-poll cost of talking to the target app, summed over STATS_EVERY.
 #[derive(Default)]
@@ -74,14 +143,17 @@ struct PollStats {
     rects_us: u128,
     rects_max_us: u128,
     rect_reads: u32,
+    /// Polls answered by the anchor check alone (trusted apps, nothing changed).
+    light: u32,
 }
 
 impl PollStats {
     fn summary(&self, secs: u64) -> String {
         let n = self.polls.max(1) as u128;
         format!(
-            "timing: {} polls in {}s; text read avg {:.1}ms max {:.1}ms; rect reads {:.1}/poll, avg {:.1}ms max {:.1}ms",
+            "timing: {} full + {} light polls in {}s; text read avg {:.1}ms max {:.1}ms; rect reads {:.1}/poll, avg {:.1}ms max {:.1}ms",
             self.polls,
+            self.light,
             secs,
             (self.read_us / n) as f64 / 1000.0,
             self.read_max_us as f64 / 1000.0,
@@ -98,6 +170,8 @@ impl PollStats {
 enum Wake {
     Action(OverlayAction),
     Uia,
+    /// A change notice (WinEvent) from the app being checked.
+    Event,
     Lint(LintResult),
 }
 
@@ -168,6 +242,23 @@ fn watcher(app: AppHandle) {
                 },
             )
         };
+        // Change notices from the checked app wake the loop early. Apps that
+        // prove they send them ("trusted") skip the full re-read on quiet polls.
+        let events = {
+            let tx = Mutex::new(wake_tx.clone());
+            WinEvents::spawn(move || {
+                if let Ok(t) = tx.lock() {
+                    let _ = t.send(Wake::Event);
+                }
+            })
+        };
+        let mut watched_pid = 0u32;
+        let mut target_pid = 0u32;
+        let mut trusted = false;
+        let mut last_event_snap = 0u64;
+        let mut last_full = Instant::now();
+        let mut wheel_at_full = 0u64;
+        let mut cache = RectCache::default();
         let mut stats = PollStats::default();
         let mut stats_since = Instant::now();
         // A lint result waiting to be timed onto the screen: (text changed at, log line).
@@ -214,24 +305,35 @@ fn watcher(app: AppHandle) {
             let timeout = Duration::from_millis(if !last_squiggles.is_empty() || scroll_settle > 0 {
                 ACTIVE_POLL_MS
             } else if last_field_focused {
-                if stable_polls >= STABLE_AFTER_POLLS { FIELD_IDLE_MS } else { POLL_MS }
+                if trusted {
+                    SAFETY_NET_MS
+                } else if stable_polls >= STABLE_AFTER_POLLS {
+                    FIELD_IDLE_MS
+                } else {
+                    POLL_MS
+                }
             } else {
                 DEEP_IDLE_MS
             });
 
             let mut actions = Vec::new();
             let mut woke_on_event = false;
+            let mut woke_on_change = false;
             let mut lint_results = Vec::new();
             match wake_rx.recv_timeout(timeout) {
                 Ok(msg) => {
                     let mut take = |m| match m {
                         Wake::Action(a) => actions.push(a),
                         Wake::Uia => woke_on_event = true,
+                        Wake::Event => woke_on_change = true,
                         Wake::Lint(r) => lint_results.push(r),
                     };
                     take(msg);
                     while let Ok(m) = wake_rx.try_recv() {
                         take(m);
+                    }
+                    if woke_on_change {
+                        WinEvents::rearm();
                     }
                 }
                 // wake_tx is held for the whole watcher lifetime, so this only
@@ -245,6 +347,7 @@ fn watcher(app: AppHandle) {
             if woke_on_event {
                 stable_polls = 0;
             }
+            let had_work = woke_on_event || woke_on_change || !actions.is_empty() || !lint_results.is_empty();
             // A lint result replaces the (rebased) issues only if it is for the
             // text we are looking at now; older ones were superseded.
             for r in lint_results {
@@ -343,6 +446,14 @@ fn watcher(app: AppHandle) {
                     issues.clear();
                 }
                 lint.cancel();
+                cache.clear();
+                if watched_pid != 0 {
+                    if let Some(ev) = &events {
+                        ev.watch(0);
+                    }
+                    watched_pid = 0;
+                    trusted = false;
+                }
                 if a11y_engaged {
                     let _ = automation.RemoveFocusChangedEventHandler(&handler);
                     reset_screen_reader();
@@ -371,10 +482,47 @@ fn watcher(app: AppHandle) {
                 });
             }
 
+            if stats_since.elapsed() >= STATS_EVERY {
+                if stats.polls > 0 {
+                    crate::logging::log_info("inline_check", &stats.summary(stats_since.elapsed().as_secs()));
+                }
+                stats = PollStats::default();
+                stats_since = Instant::now();
+            }
+
+            // Light poll: a trusted app sent no change notice, no wheel tick
+            // happened, and the anchor underline is where it was, so the
+            // drawn frame is still right. One COM call instead of a full read.
+            if trusted
+                && !had_work
+                && !check_needed
+                && was_active
+                && scroll_settle == 0
+                && last_full.elapsed() < Duration::from_millis(SAFETY_NET_MS)
+                && super::squiggle::last_wheel_ms() == wheel_at_full
+                && cache.anchor.is_some()
+                && !cache.anchor_moved()
+            {
+                stats.light += 1;
+                continue;
+            }
+            // Coalesce a storm of change notices.
+            if woke_on_change {
+                let gap = Duration::from_millis(EVENT_MIN_GAP_MS);
+                if let Some(rest) = gap.checked_sub(last_full.elapsed()) {
+                    std::thread::sleep(rest);
+                }
+            }
+            let snap = WinEvents::count();
+            let saw_events = snap != last_event_snap;
+            last_event_snap = snap;
+            last_full = Instant::now();
+            wheel_at_full = super::squiggle::last_wheel_ms();
+
             // A panic anywhere in the poll (Harper, GECToR, UIA) must not
             // kill this thread — squiggles going permanently dead is worse
             // than one skipped cycle. Log it so the cause stays visible.
-            let (squiggles, reason) = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let (squiggles, reason, change) = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 poll_once(
                     &automation,
                     my_pid,
@@ -391,6 +539,8 @@ fn watcher(app: AppHandle) {
                     scroll_settle > 0,
                     &lint,
                     &mut stats,
+                    &mut cache,
+                    &mut target_pid,
                 )
             })) {
                 Ok(r) => r,
@@ -401,7 +551,8 @@ fn watcher(app: AppHandle) {
                     );
                     last_text.clear();
                     issues.clear();
-                    (Vec::new(), "panic")
+                    cache.clear();
+                    (Vec::new(), "panic", Change::None)
                 }
             };
             // Is an editable field currently focused? (These reasons all mean
@@ -426,12 +577,26 @@ fn watcher(app: AppHandle) {
                 0
             };
             last_field_focused = field_focused;
-            if stats_since.elapsed() >= STATS_EVERY {
-                if stats.polls > 0 {
-                    crate::logging::log_info("inline_check", &stats.summary(stats_since.elapsed().as_secs()));
+            // Listen to the focused field's app. An app is trusted once an
+            // edit arrives together with its change notices, and dropped
+            // again the first time an edit arrives without one.
+            if target_pid != 0 && target_pid != watched_pid {
+                if let Some(ev) = &events {
+                    ev.watch(target_pid);
                 }
-                stats = PollStats::default();
-                stats_since = Instant::now();
+                watched_pid = target_pid;
+                trusted = false;
+            } else if let Change::Edit(_) = change {
+                if trusted != saw_events {
+                    crate::logging::log_info(
+                        "inline_check",
+                        &format!(
+                            "change notices {} for pid {target_pid}",
+                            if saw_events { "trusted" } else { "missed an edit, polling" }
+                        ),
+                    );
+                }
+                trusted = saw_events;
             }
             
             let active = !squiggles.is_empty();
@@ -456,7 +621,18 @@ fn watcher(app: AppHandle) {
             // `moved` false exactly when the view WAS moving.
             let moved = !squiggles.is_empty()
                 && !last_squiggles.is_empty()
-                && {
+                && if let Change::Edit(e) = change {
+                    // Typing moves the underlines after the edit point on
+                    // purpose; only ones wholly before it can show a scroll.
+                    squiggles.iter().filter(|s| s.end <= e.start).any(|s| {
+                        last_squiggles.iter().any(|p| {
+                            p.start == s.start
+                                && p.end == s.end
+                                && p.expected == s.expected
+                                && ((s.x - p.x).abs() > 2 || (s.y - p.y).abs() > 2)
+                        })
+                    })
+                } else {
                 let mut shifted = false;
                 let mut matched = 0usize;
                 for s in squiggles.iter() {
@@ -568,7 +744,9 @@ fn poll_once(
     suppress_lint: bool,
     lint: &LintWorker,
     stats: &mut PollStats,
-) -> (Vec<SquiggleInfo>, &'static str) {
+    cache: &mut RectCache,
+    target_pid: &mut u32,
+) -> (Vec<SquiggleInfo>, &'static str, Change) {
     let poll_start = Instant::now();
     unsafe {
         // Never squiggle our own dashboard (its WebView2 child has a different
@@ -577,31 +755,32 @@ fn poll_once(
         let mut fg_pid = 0u32;
         GetWindowThreadProcessId(fg, Some(&mut fg_pid));
         if fg_pid == my_pid {
-            return (Vec::new(), "own process foreground");
+            return (Vec::new(), "own process foreground", Change::None);
         }
 
         let el: IUIAutomationElement = match automation.GetFocusedElement() {
             Ok(e) => e,
-            Err(_) => return (Vec::new(), "no focused element"),
+            Err(_) => return (Vec::new(), "no focused element", Change::None),
         };
         let pid = el.CurrentProcessId().unwrap_or(0) as u32;
+        *target_pid = pid;
         if pid == my_pid {
-            return (Vec::new(), "own element focused");
+            return (Vec::new(), "own element focused", Change::None);
         }
         if el.CurrentIsPassword().map(|b| b.as_bool()).unwrap_or(false) {
-            return (Vec::new(), "password field");
+            return (Vec::new(), "password field", Change::None);
         }
         let exe = process_name(pid);
         if super::inline_types::is_ignored_app(&exe) {
-            return (Vec::new(), "ignored app");
+            return (Vec::new(), "ignored app", Change::None);
         }
         // User's own "don't check in these apps" list (lowercase substrings).
         if ignore_apps.iter().any(|a| exe.contains(a.as_str())) {
-            return (Vec::new(), "user-ignored exe");
+            return (Vec::new(), "user-ignored exe", Change::None);
         }
         let el = match resolve_text_element(automation, &el) {
             Some(e) => e,
-            None => return (Vec::new(), "no text element"),
+            None => return (Vec::new(), "no text element", Change::None),
         };
         // The field's own screen box. Rects that fall outside it belong to text
         // scrolled out of view — UIA still reports rects for some of those, and
@@ -613,7 +792,7 @@ fn poll_once(
             .and_then(|unk| unk.cast())
         {
             Ok(p) => p,
-            Err(_) => return (Vec::new(), "no text pattern"),
+            Err(_) => return (Vec::new(), "no text pattern", Change::None),
         };
         // Editability gate.
         let mut editable = false;
@@ -623,7 +802,7 @@ fn poll_once(
         {
             // Form control (input/textarea, Notepad, WPF Edit): editable unless read-only.
             if vp.CurrentIsReadOnly().map(|b| b.as_bool()) == Ok(true) {
-                return (Vec::new(), "read-only");
+                return (Vec::new(), "read-only", Change::None);
             }
             editable = true;
         }
@@ -635,16 +814,16 @@ fn poll_once(
             // already rejected above via ValuePattern IsReadOnly.
             match pattern.SupportedTextSelection() {
                 Ok(sel) if sel != SupportedTextSelection_None => {}
-                _ => return (Vec::new(), "not selectable"),
+                _ => return (Vec::new(), "not selectable", Change::None),
             }
         }
         let doc = match checkable_range(&pattern) {
             Some(d) => d,
-            None => return (Vec::new(), "no document range"),
+            None => return (Vec::new(), "no document range", Change::None),
         };
         let text = match doc.GetText(MAX_TEXT) {
             Ok(t) => t.to_string(),
-            Err(_) => return (Vec::new(), "GetText failed"),
+            Err(_) => return (Vec::new(), "GetText failed", Change::None),
         };
         if text.trim().is_empty() {
             // The field was cleared (select-all delete, or the last words
@@ -659,8 +838,9 @@ fn poll_once(
             last_text.clear();
             last_chars.clear();
             issues.clear();
+            cache.clear();
             lint.cancel();
-            return (Vec::new(), "empty text");
+            return (Vec::new(), "empty text", Change::None);
         }
         // Re-lint only when the text actually changed; rects refresh every poll.
         // While the view is still settling from a scroll, skip the whole cycle:
@@ -668,14 +848,23 @@ fn poll_once(
         // every poll and the rect reads would be stale anyway. last_text is left
         // untouched so the lint runs once the view stops.
         if text != *last_text && suppress_lint {
-            return (Vec::new(), "scrolling");
+            return (Vec::new(), "scrolling", Change::None);
         }
         let read_us = poll_start.elapsed().as_micros();
+        let mut change = Change::None;
         if text != *last_text {
             // Don't wait for the lint: shift the current issues through the
             // edit so the ones before and after it stay drawn, and lint in the
             // background. The result replaces this list when it lands.
             let new_chars: Vec<char> = text.chars().collect();
+            if new_chars != *last_chars {
+                change = if last_chars.is_empty() {
+                    Change::Fresh
+                } else {
+                    let e = TextEdit::between(last_chars, &new_chars);
+                    if e.is_local() { Change::Edit(e) } else { Change::Replaced }
+                };
+            }
             rebase_issues(issues, last_chars, &new_chars);
             *last_chars = new_chars;
             lint.submit(text.clone(), vocabulary, disabled_rules, gector_sensitivity);
@@ -685,14 +874,32 @@ fn poll_once(
         let mut rect_reads = 0u32;
         let chars: &Vec<char> = last_chars;
         let mut squiggles = Vec::new();
-        // Anchor: the first issue that yields a rect, remembered with that rect.
-        // Reading N issues' rects takes N cross-process COM calls, so the view
-        // can scroll midway and the frame ends up describing two different
-        // scroll positions at once — that is what draws underlines above the
-        // text or through the middle of words. We re-read this one rect after
-        // the loop; if it moved, the whole frame is discarded.
-        let mut anchor: Option<(usize, f64, f64)> = None;
-        for (issue_idx, issue) in issues.iter().enumerate() {
+        // Drop positions this change invalidated. A moved or resized field
+        // moves every underline.
+        let field = (el_rect.left, el_rect.top, el_rect.right, el_rect.bottom);
+        if cache.field != field {
+            cache.clear();
+            cache.field = field;
+        }
+        match change {
+            Change::Fresh | Change::Replaced => cache.clear(),
+            Change::Edit(e) => cache.apply_edit(&e),
+            Change::None => {}
+        }
+        // The anchor moved since the last poll: the view is scrolling. Don't
+        // re-read every issue mid-scroll; the watcher hides the strips and
+        // polls again once it settles.
+        if cache.anchor.is_some() {
+            rect_reads += 1;
+            if cache.anchor_moved() {
+                cache.clear();
+                stats.polls += 1;
+                stats.rect_reads += rect_reads;
+                return (Vec::new(), "scroll-move", change);
+            }
+        }
+        let mut fresh = 0u32;
+        for issue in issues.iter() {
             // The overlay draws at most MAX_SQUIGGLES; fetching rects (COM
             // calls) for more would also leave invisible squiggles hoverable.
             if squiggles.len() >= super::squiggle::MAX_SQUIGGLES {
@@ -705,63 +912,91 @@ fn poll_once(
             if dismissed_words.contains(&expected.to_lowercase()) {
                 continue;
             }
-            rect_reads += 1;
-            if let Some(rects) = issue_rects(&doc, chars, issue) {
-                if anchor.is_none() {
-                    if let Some(r) = rects.first() {
-                        anchor = Some((issue_idx, r.0, r.1));
-                    }
-                }
-                for (x, y, w, h) in rects {
-                    if squiggles.len() >= super::squiggle::MAX_SQUIGGLES {
-                        break;
-                    }
-                    if w < 2.0 || h < 2.0 {
-                        continue;
-                    }
-                    // Clip to the field: a word scrolled out of view must not
-                    // leave a floating underline behind. Small tolerance so a
-                    // partially-clipped last line still counts.
-                    if el_rect.right > el_rect.left {
-                        let (l, t, r, b) = (
-                            el_rect.left as f64,
-                            el_rect.top as f64,
-                            el_rect.right as f64,
-                            el_rect.bottom as f64,
-                        );
-                        let cy = y + h / 2.0;
-                        if cy < t - 1.0 || cy > b + 1.0 || x + w < l - 1.0 || x > r + 1.0 {
-                            continue;
+            let key = (issue.start, issue.end);
+            let rects = match cache.rects.get(&key) {
+                Some(r) => r.clone(),
+                None => {
+                    rect_reads += 1;
+                    // A failed read (the app's ranges lag its text) is not
+                    // cached, so the next poll tries again.
+                    let Some((range, r)) = issue_rects(&doc, chars, issue) else { continue };
+                    fresh += 1;
+                    if cache.anchor.is_none() {
+                        if let Some(f) = r.first() {
+                            cache.anchor = Some(Anchor { range, key, x: f.0, y: f.1 });
                         }
                     }
-                    // Two lints on the same span (e.g. spelling + style) would
-                    // stack identical strips — keep the first.
-                    if squiggles
-                        .iter()
-                        .any(|s: &SquiggleInfo| s.x == x as i32 && s.y == y as i32 && s.w == w as i32)
-                    {
+                    cache.rects.insert(key, r.clone());
+                    r
+                }
+            };
+            for (x, y, w, h) in rects {
+                if squiggles.len() >= super::squiggle::MAX_SQUIGGLES {
+                    break;
+                }
+                if w < 2.0 || h < 2.0 {
+                    continue;
+                }
+                // Clip to the field: a word scrolled out of view must not
+                // leave a floating underline behind. Small tolerance so a
+                // partially-clipped last line still counts.
+                if el_rect.right > el_rect.left {
+                    let (l, t, r, b) = (
+                        el_rect.left as f64,
+                        el_rect.top as f64,
+                        el_rect.right as f64,
+                        el_rect.bottom as f64,
+                    );
+                    let cy = y + h / 2.0;
+                    if cy < t - 1.0 || cy > b + 1.0 || x + w < l - 1.0 || x > r + 1.0 {
                         continue;
                     }
-                    squiggles.push(SquiggleInfo {
-                        x: x as i32,
-                        y: y as i32,
-                        w: w as i32,
-                        h: h as i32,
-                        spelling: issue.kind.contains("Spell"),
-                        message: issue.message.clone(),
-                        suggestions: issue.suggestions.clone(),
-                        start: issue.start,
-                        end: issue.end,
-                        expected: expected.clone(),
-                    });
+                }
+                // Two lints on the same span (e.g. spelling + style) would
+                // stack identical strips — keep the first.
+                if squiggles
+                    .iter()
+                    .any(|s: &SquiggleInfo| s.x == x as i32 && s.y == y as i32 && s.w == w as i32)
+                {
+                    continue;
+                }
+                squiggles.push(SquiggleInfo {
+                    x: x as i32,
+                    y: y as i32,
+                    w: w as i32,
+                    h: h as i32,
+                    spelling: issue.kind.contains("Spell"),
+                    message: issue.message.clone(),
+                    suggestions: issue.suggestions.clone(),
+                    start: issue.start,
+                    end: issue.end,
+                    expected: expected.clone(),
+                });
+            }
+        }
+        // Every drawn issue came from the cache but the anchor was edited
+        // away: adopt one of them so the next poll can still spot a scroll.
+        if cache.anchor.is_none() {
+            let pick = issues.iter().find_map(|i| {
+                let key = (i.start, i.end);
+                cache.rects.get(&key).and_then(|r| r.first().map(|f| (key, *f)))
+            });
+            if let Some((key, f)) = pick {
+                rect_reads += 1;
+                if let Some(range) = range_for(&doc, chars, key.0, key.1) {
+                    cache.anchor = Some(Anchor { range, key, x: f.0, y: f.1 });
+                    fresh += 1;
                 }
             }
         }
-        // Did the view move while we were reading? If so this frame is a
-        // mix of scroll positions — throw it away rather than draw it wrong.
-        if anchor.is_some() {
+        // Reading N issues' rects takes N cross-process calls, so the view can
+        // scroll midway and the frame ends up describing two scroll positions
+        // at once (underlines above the text or through words). Re-check the
+        // anchor after any fresh read; if it moved, discard the frame.
+        let mixed = fresh > 0 && {
             rect_reads += 1;
-        }
+            cache.anchor_moved()
+        };
         let rects_us = rects_start.elapsed().as_micros();
         stats.polls += 1;
         stats.read_us += read_us;
@@ -769,20 +1004,14 @@ fn poll_once(
         stats.rects_us += rects_us;
         stats.rects_max_us = stats.rects_max_us.max(rects_us);
         stats.rect_reads += rect_reads;
-        if let Some((idx, ax, ay)) = anchor {
-            let still = issues
-                .get(idx)
-                .and_then(|i| issue_rects(&doc, chars, i))
-                .and_then(|r| r.first().map(|f| (f.0, f.1)));
-            match still {
-                Some((nx, ny)) if (nx - ax).abs() <= 1.0 && (ny - ay).abs() <= 1.0 => {}
-                _ => return (Vec::new(), "scroll-move"),
-            }
+        if mixed {
+            cache.clear();
+            return (Vec::new(), "scroll-move", change);
         }
         if squiggles.is_empty() {
-            (squiggles, "no visible issue rects")
+            (squiggles, "no visible issue rects", change)
         } else {
-            (squiggles, "active")
+            (squiggles, "active", change)
         }
     }
 }
@@ -957,14 +1186,16 @@ fn range_for(
     None
 }
 
-/// Map one issue's char range to its visible screen rectangles.
+/// Map one issue's char range to its visible screen rectangles, plus the
+/// range itself (kept as the scroll anchor).
 fn issue_rects(
     doc: &IUIAutomationTextRange,
     chars: &[char],
     issue: &proofread::ProofIssue,
-) -> Option<Vec<(f64, f64, f64, f64)>> {
+) -> Option<(IUIAutomationTextRange, Vec<Rect4>)> {
     let r = range_for(doc, chars, issue.start, issue.end)?;
-    unsafe { r.GetBoundingRectangles().ok().map(read_rects) }
+    let rects = unsafe { r.GetBoundingRectangles().ok().map(read_rects)? };
+    Some((r, rects))
 }
 
 fn read_rects(sa: *mut SAFEARRAY) -> Vec<(f64, f64, f64, f64)> {
@@ -996,7 +1227,30 @@ fn read_rects(sa: *mut SAFEARRAY) -> Vec<(f64, f64, f64, f64)> {
     out
 }
 
+/// The exe name, cached per pid: opening the process on every poll was a
+/// syscall pair 16 times a second.
 fn process_name(pid: u32) -> String {
+    thread_local! {
+        static NAMES: std::cell::RefCell<HashMap<u32, String>> = Default::default();
+    }
+    NAMES.with(|n| {
+        let mut n = n.borrow_mut();
+        if let Some(name) = n.get(&pid) {
+            return name.clone();
+        }
+        // Pids get reused; a small cap keeps a stale name from living forever.
+        if n.len() > 64 {
+            n.clear();
+        }
+        let name = read_process_name(pid);
+        if !name.is_empty() {
+            n.insert(pid, name.clone());
+        }
+        name
+    })
+}
+
+fn read_process_name(pid: u32) -> String {
     unsafe {
         let handle: HANDLE = match OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
             Ok(h) => h,

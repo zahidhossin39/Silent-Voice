@@ -40,3 +40,5 @@ pub mod squiggle;
 pub mod textfmt;
 pub mod tray;
 pub mod tts;
+#[cfg(windows)]
+pub mod win_events;

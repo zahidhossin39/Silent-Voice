@@ -130,6 +130,25 @@ So each 60 ms poll spends 15-25 ms in COM calls to the target app even in
 Notepad: steps 3-4 are next in value. GECToR on one thread is the biggest
 single cost per check.
 
+**Steps 3 and 4 (2026-11-27).** Positions are cached per issue and checked
+with one "anchor" read per poll (`RectCache` in `inline_check.rs`). An edit
+drops only the positions after the edit point. A moved field or a moved
+anchor drops them all. Change notices (WinEvents) from the focused app's
+process wake the loop (`system/win_events.rs`). An app becomes "trusted" when
+an edit arrives together with notices. Trusted apps get light polls (the
+anchor check only) and a full read at least every second. The first edit
+that arrives without a notice drops the trust. Same Notepad test, debug build:
+
+| What | Before | After |
+|---|---|---|
+| Underline position reads per full poll | 6-10 reads, 7-14 ms | ~1 read, 0.5-0.7 ms |
+| Idle field with underlines, 10 s | ~160 full polls | 20 full + 142 light polls |
+| Editing at the start of the text | underlines hid ("scroll-move") | stay drawn |
+| Harper-only change → on screen | — | 155 ms |
+
+Not yet tested: Chromium/Electron apps (do they send notices?) and
+scrolling. Both fall back to the old polling if notices don't arrive.
+
 **Expected gain.** Steps 1-4 remove most of the per-tick work: about 2,000 COM
 calls/s go to almost none when idle, and the lint stops blocking the drawing.
 That is where "much faster" comes from. Step 0 will give the real before/after
