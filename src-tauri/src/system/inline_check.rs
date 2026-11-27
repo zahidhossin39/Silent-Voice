@@ -1263,7 +1263,7 @@ fn apply_fix(
         }
         let r = range_for(&doc, &chars, start + from, start + to)
             .ok_or("could not build a verified range for the fix")?;
-        let confirmed_ms = select_confirmed(&pattern, &r)?;
+        let confirmed_ms = select_confirmed(&pattern, &doc, &r)?;
 
         let how = if insert.is_empty() {
             super::fix_input::delete_selection()?;
@@ -1325,10 +1325,14 @@ unsafe fn wait_landed(pattern: &IUIAutomationTextPattern, before: &[char], repla
 /// stands in, as before).
 unsafe fn select_confirmed(
     pattern: &IUIAutomationTextPattern,
+    doc: &IUIAutomationTextRange,
     r: &IUIAutomationTextRange,
 ) -> Result<Option<u128>, String> {
     let t0 = Instant::now();
     r.Select().map_err(|e| format!("select failed: {e}"))?;
+    let want = r.GetText(256).map(|t| t.to_string()).unwrap_or_default();
+    let want_at = text_before(doc, r);
+    let mut seen = String::from("no selection reported");
     for (i, delay) in [0u64, 25, 50, 100, 200].into_iter().enumerate() {
         std::thread::sleep(Duration::from_millis(delay));
         let sel = match pattern.GetSelection() {
@@ -1339,20 +1343,39 @@ unsafe fn select_confirmed(
             }
             Err(_) => continue,
         };
-        let same = sel.Length().ok() == Some(1)
-            && sel.GetElement(0).is_ok_and(|cur| {
-                r.CompareEndpoints(TextPatternRangeEndpoint_Start, &cur, TextPatternRangeEndpoint_Start) == Ok(0)
-                    && r.CompareEndpoints(TextPatternRangeEndpoint_End, &cur, TextPatternRangeEndpoint_End) == Ok(0)
-            });
-        if same {
-            return Ok(Some(t0.elapsed().as_millis()));
+        let cur = if sel.Length().ok() == Some(1) { sel.GetElement(0).ok() } else { None };
+        if let Some(cur) = cur {
+            let exact = r.CompareEndpoints(TextPatternRangeEndpoint_Start, &cur, TextPatternRangeEndpoint_Start) == Ok(0)
+                && r.CompareEndpoints(TextPatternRangeEndpoint_End, &cur, TextPatternRangeEndpoint_End) == Ok(0);
+            if exact {
+                return Ok(Some(t0.elapsed().as_millis()));
+            }
+            // Rich-text editors (ProseMirror: the Claude chat box) can report
+            // the end of a paragraph as a different position than the one we
+            // selected, though it is the same place in the text. What
+            // matters is the same text at the same offset.
+            let got = cur.GetText(256).map(|t| t.to_string()).unwrap_or_default();
+            let got_at = text_before(doc, &cur);
+            if got == want && got_at.is_some() && got_at == want_at {
+                return Ok(Some(t0.elapsed().as_millis()));
+            }
+            seen = format!("selected {got:?} after {got_at:?} chars");
         }
         // Lost (the app or the user moved the caret): ask again.
         if delay >= 50 {
             let _ = r.Select();
         }
     }
-    Err("the selection never landed on the text to fix".into())
+    Err(format!(
+        "the selection never landed on the text to fix (wanted {want:?} after {want_at:?} chars, {seen})"
+    ))
+}
+
+/// Chars of `doc` before the start of `r`, or None if UIA can't tell.
+unsafe fn text_before(doc: &IUIAutomationTextRange, r: &IUIAutomationTextRange) -> Option<usize> {
+    let head = doc.Clone().ok()?;
+    head.MoveEndpointByRange(TextPatternRangeEndpoint_End, r, TextPatternRangeEndpoint_Start).ok()?;
+    Some(head.GetText(MAX_TEXT).ok()?.to_string().chars().count())
 }
 
 /// The range to proofread: the VISIBLE portion of the text (item 8 — reading
@@ -1706,10 +1729,10 @@ mod verify_tests {
 
 
     /// Test-only: Edge hands the launch over to another process, so kill
-    /// every msedge.exe using the throwaway profile, then delete it.
-    fn kill_edge_profile(profile: &std::path::Path) {
+    /// every chrome.exe using the throwaway profile, then delete it.
+    fn kill_browser_profile(profile: &std::path::Path) {
         let script = format!(
-            "Get-CimInstance Win32_Process -Filter \"name='msedge.exe'\" | Where-Object {{ $_.CommandLine -like '*{}*' }} | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }}",
+            "Get-CimInstance Win32_Process -Filter \"name='chrome.exe'\" | Where-Object {{ $_.CommandLine -like '*{}*' }} | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }}",
             profile.file_name().unwrap().to_string_lossy()
         );
         let _ = std::process::Command::new("powershell").args(["-NoProfile", "-Command", &script]).output();
@@ -1773,13 +1796,25 @@ mod verify_tests {
                 for i in 0..all.Length().unwrap_or(0) {
                     let Ok(el) = all.GetElement(i) else { continue };
                     let Ok(tp) = el.GetCurrentPattern(UIA_TextPatternId).and_then(|p| p.cast::<IUIAutomationTextPattern>()) else { continue };
-                    if tp.DocumentRange().and_then(|r| r.GetText(200)).is_ok_and(|t| t.to_string().starts_with(prefix)) {
+                    if tp.DocumentRange().and_then(|r| r.GetText(200)).is_ok_and(|t| t.to_string().trim_start_matches(|c: char| c.is_whitespace() || c == '\u{fffc}').starts_with(prefix)) {
                         el.SetFocus().unwrap();
                         return;
                     }
                 }
             }
             let root = uia.ElementFromHandle(top);
+            // A contenteditable box may expose no text until it has focus:
+            // focus the one unnamed edit box (callers re-check the text).
+            if let Some(all) = root.as_ref().ok().and_then(|r| r.FindAll(TreeScope_Descendants, &cond).ok()) {
+                let unnamed: Vec<IUIAutomationElement> = (0..all.Length().unwrap_or(0))
+                    .filter_map(|i| all.GetElement(i).ok())
+                    .filter(|e| e.CurrentName().is_ok_and(|n| n.is_empty()))
+                    .collect();
+                if let [only] = unnamed.as_slice() {
+                    only.SetFocus().unwrap();
+                    return;
+                }
+            }
             let name = root.as_ref().ok().and_then(|r| r.CurrentName().ok()).map(|n| n.to_string());
             let edits: Vec<String> = root
                 .ok()
@@ -1823,9 +1858,9 @@ mod verify_tests {
     #[ignore]
     fn fixes_land_in_a_web_textarea() {
         let profile = std::env::temp_dir().join(format!("sv-fix-test-{}", std::process::id()));
-        let mut edge = std::process::Command::new(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe")
+        let mut edge = std::process::Command::new(r"C:\Program Files\Google\Chrome\Application\chrome.exe")
             .arg(format!("--user-data-dir={}", profile.display()))
-            .args(["--no-first-run", "--no-default-browser-check", "--new-window", "--inprivate"])
+            .args(["--no-first-run", "--no-default-browser-check", "--new-window", "--incognito"])
             .arg("data:text/html,<textarea autofocus cols=60 rows=5>I has teh apple and a apple.</textarea>")
             .spawn()
             .unwrap();
@@ -1834,9 +1869,56 @@ mod verify_tests {
         focus_edit_with_text(top, "I has teh apple");
         std::thread::sleep(std::time::Duration::from_millis(500));
         let got = std::panic::catch_unwind(apply_fixes_to_focused_field);
-        kill_edge_profile(&profile);
+        kill_browser_profile(&profile);
         let _ = edge.kill();
         assert_eq!(got.unwrap(), "I have, after a great deal of careful thought, the apple.");
+    }
+
+    /// The Claude chat box (a rich-text editor): "ok" -> "okay" and "ok" ->
+    /// "OK" both failed with "the selection never landed". Both edits reach
+    /// the end of the text. `cargo test --no-default-features --lib
+    /// fixes_land_at_the_end -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn fixes_land_at_the_end_of_a_rich_text_box() {
+        let profile = std::env::temp_dir().join(format!("sv-fix-test-ce-{}", std::process::id()));
+        let mut edge = std::process::Command::new(r"C:\Program Files\Google\Chrome\Application\chrome.exe")
+            .arg(format!("--user-data-dir={}", profile.display()))
+            .args(["--no-first-run", "--no-default-browser-check", "--new-window", "--incognito"])
+            // ProseMirror (the Claude chat box) ends each paragraph with a
+            // trailing <br class="ProseMirror-trailingBreak">.
+            .arg("data:text/html,<div contenteditable role=textbox style='width:400px;border:1px solid'><p>ok<br class=ProseMirror-trailingBreak></p></div>")
+            .spawn()
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_secs(5));
+        let top = bring_to_front(edge.id());
+        focus_edit_with_text(top, "ok");
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let got = std::panic::catch_unwind(|| unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let uia: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).unwrap();
+            let raw = || super::focused_field_text().unwrap();
+            let now = || raw().trim().to_string();
+            println!("field text: {:?}", raw());
+            assert_eq!(now(), "ok", "the test field does not have focus");
+            let at = |w: &str| {
+                let t = raw();
+                t[..t.find(w).unwrap()].chars().count()
+            };
+            let s = at("ok");
+            let a = super::apply_fix(&uia, s, s + 2, "ok", "okay"); // insertion at the very end
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            let after_a = now();
+            let s = at("okay");
+            let b = super::apply_fix(&uia, s, s + 4, "okay", "OK"); // the whole text
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            (a, after_a, b, now())
+        });
+        kill_browser_profile(&profile);
+        let _ = edge.kill();
+        let (a, after_a, b, end) = got.unwrap();
+        println!("okay: {a:?} -> {after_a:?}; OK: {b:?} -> {end:?}");
+        assert_eq!((a, after_a.as_str(), b, end.as_str()), (Ok(()), "okay", Ok(()), "OK"));
     }
 
 }

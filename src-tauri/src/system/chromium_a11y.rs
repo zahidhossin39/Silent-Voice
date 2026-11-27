@@ -142,7 +142,7 @@ mod tests {
                 let _ = SystemParametersInfoW(SPI_SETSCREENREADER, 0, None, SPIF_SENDCHANGE);
             }
             let profile = std::env::temp_dir().join(format!("sv-a11y-test-{}", std::process::id()));
-            let mut edge = std::process::Command::new(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe")
+            let mut edge = std::process::Command::new(r"C:\Program Files\Google\Chrome\Application\chrome.exe")
                 .arg(format!("--user-data-dir={}", profile.display()))
                 .args(["--no-first-run", "--no-default-browser-check", "--new-window"])
                 .arg("data:text/html,<textarea autofocus>I has teh apple</textarea>")
@@ -173,7 +173,7 @@ mod tests {
             let _ = edge.kill();
             // Edge hands the launch to another process; kill by profile folder.
             let script = format!(
-                "Get-CimInstance Win32_Process -Filter \"name='msedge.exe'\" | Where-Object {{ $_.CommandLine -like '*{}*' }} | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force }}",
+                "Get-CimInstance Win32_Process -Filter \"name='chrome.exe'\" | Where-Object {{ $_.CommandLine -like '*{}*' }} | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force }}",
                 profile.file_name().unwrap().to_string_lossy()
             );
             let _ = std::process::Command::new("powershell").args(["-NoProfile", "-Command", &script]).output();
