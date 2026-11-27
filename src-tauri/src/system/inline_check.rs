@@ -484,10 +484,16 @@ fn watcher(app: AppHandle) {
                         for f in fixes {
                             match apply_fix(&automation, f.start, f.end, &f.expected, &f.replacement) {
                                 Ok(()) => done += 1,
-                                Err(e) => crate::logging::log_error(
-                                    "inline_check",
-                                    &format!("fix all: {:?} skipped: {e}", f.expected),
-                                ),
+                                Err(e) => {
+                                    crate::logging::log_error(
+                                        "inline_check",
+                                        &format!("fix all: {:?} skipped: {e}", f.expected),
+                                    );
+                                    // Keys may still be queued: typing more now could garble the text.
+                                    if e.starts_with("the fix was sent") {
+                                        break;
+                                    }
+                                }
                             }
                         }
                         crate::logging::log_info("inline_check", &format!("fix all: {done} of {total} applied"));
@@ -1258,17 +1264,46 @@ fn apply_fix(
             super::fix_input::type_text(&insert)?;
             "typed"
         };
+        // SendInput only queues the keys; the app types them later. Wait
+        // until the field shows the new text, or a following fix (Fix all)
+        // would move the selection while these keys are still queued and
+        // they would land in the wrong word ("teh" -> "tihe").
+        let landed_ms = wait_landed(&pattern, &chars[..start], replacement);
         crate::logging::log_info(
             "inline_check",
             &format!(
-                "fix applied: {} of {} chars changed ({how}), selection confirmed after {}, {}ms total",
+                "fix applied: {} of {} chars changed ({how}), selection confirmed after {}, landed after {}, {}ms total",
                 to - from,
                 expected.chars().count(),
                 confirmed_ms.map_or("no check".into(), |ms| format!("{ms}ms")),
+                landed_ms.map_or("not seen".into(), |ms| format!("{ms}ms")),
                 began.elapsed().as_millis()
             ),
         );
-        Ok(())
+        match landed_ms {
+            Some(_) => Ok(()),
+            None => Err("the fix was sent but the field did not show it within 500ms".into()),
+        }
+    }
+}
+
+/// Poll the field until the text before the fix is unchanged and the
+/// replacement follows it. Returns how long that took, or None after 500 ms.
+unsafe fn wait_landed(pattern: &IUIAutomationTextPattern, before: &[char], replacement: &str) -> Option<u128> {
+    let t0 = Instant::now();
+    let want: Vec<char> = before.iter().copied().chain(replacement.chars()).collect();
+    loop {
+        if let Some(doc) = checkable_range(pattern) {
+            if let Ok(t) = doc.GetText(MAX_TEXT) {
+                if t.to_string().chars().take(want.len()).eq(want.iter().copied()) {
+                    return Some(t0.elapsed().as_millis());
+                }
+            }
+        }
+        if t0.elapsed() > Duration::from_millis(500) {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(15));
     }
 }
 

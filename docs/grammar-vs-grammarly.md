@@ -220,12 +220,19 @@ backwards, so earlier offsets stay valid; any that no longer match are
 skipped and logged. **Alt+Shift+G** opens the card on the first issue in
 reading order, and pressing it again moves to the next one. While that
 keyboard card is open, 1-3 or Enter applies a suggestion, D dismisses, F
-fixes all and Esc closes; those keys are registered only while it is open
-(and released after 20 s), so normal typing is never captured. A keyboard
+fixes all and Esc closes. Those keys are read by a low-level keyboard hook
+that exists only while the card is open (and is removed after 20 s), so
+normal typing is never captured. Not RegisterHotKey: other apps often own
+Esc globally (here Wispr Flow did; registration fails with error 1409). A keyboard
 card stays open when the mouse is elsewhere. If another app owns
 Alt+Shift+G, the log says so. The Mac/web overlay has no card keys yet.
-Not yet tried by hand in the running app; wrapping and issue order are unit
-tested.
+Checked in Notepad (2026-11-28): Enter, jump to next, Esc, and Fix all on 4
+issues ("The cat sat on the mat. I received a letter today."). That test
+found a real bug: fixes sent back to back garbled the text ("teh" ->
+"tihe"), because SendInput only queues keys and the next fix moved the
+selection before the app typed them. `apply_fix` now waits until the field
+shows the new text (about 20 ms in Notepad, 500 ms cap), and Fix all stops
+if a fix never shows up.
 
 **Expected gain.** Steps 1-4 remove most of the per-tick work: about 2,000 COM
 calls/s go to almost none when idle, and the lint stops blocking the drawing.

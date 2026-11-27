@@ -31,11 +31,13 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_NOREPEAT, MOD_SHIFT, VK_ESCAPE, VK_RETURN,
+    GetAsyncKeyState, RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_NOREPEAT, MOD_SHIFT,
+    VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE, VK_LWIN, VK_MENU, VK_RETURN, VK_RWIN,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, SetWindowsHookExW, GetMessageW, WH_MOUSE_LL, WM_MOUSEWHEEL,
-    WM_MOUSEHWHEEL, WM_HOTKEY,
+    WM_MOUSEHWHEEL, WM_HOTKEY, WH_KEYBOARD_LL, KBDLLHOOKSTRUCT, UnhookWindowsHookEx,
+    WM_KEYDOWN, WM_SYSKEYDOWN,
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos, PeekMessageW,
     RegisterClassW, SetWindowPos, ShowWindow, TranslateMessage, UpdateLayeredWindow,
     HWND_TOPMOST, MA_NOACTIVATE, MSG, PM_REMOVE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
@@ -238,36 +240,87 @@ const KEY_HINT_H: i32 = 26;
 /// Explanation line width in chars (15 px Segoe UI fits ~42 in the card).
 const SUB_CHARS: usize = 42;
 
-/// Hotkey ids. Jump is registered for the overlay thread's lifetime; the
-/// rest only while a keyboard-opened popup is showing.
+/// Hotkey id of the jump key (Alt+Shift+G), registered for the overlay
+/// thread's lifetime. The card keys are ids 10-16 (see `card_key_id`).
 const HK_JUMP: i32 = 1;
-const HK_KEYS: [(i32, u32); 7] = [
-    (10, b'1' as u32),
-    (11, b'2' as u32),
-    (12, b'3' as u32),
-    (13, VK_RETURN.0 as u32),
-    (14, b'D' as u32),
-    (15, b'F' as u32),
-    (16, VK_ESCAPE.0 as u32),
-];
+/// The card key the keyboard hook caught last (10-16), or -1.
+static PENDING_KEY: AtomicI32 = AtomicI32::new(-1);
+/// Bumped each time card keys turn on, so an older hook thread knows to quit.
+static KB_GEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 fn rows_top() -> i32 {
     ROWS_TOP + (SUB_LINES.load(Ordering::Relaxed) - 1).max(0) * SUB_H
 }
 
-/// Register or release the popup's keys. Must run on the overlay thread
-/// (hotkeys belong to the thread that registered them).
+/// Card key id for a virtual key: 1-3 (and numpad 1-3) pick a row, Enter
+/// the first row, D dismiss, F fix all, Esc close.
+fn card_key_id(vk: u32) -> Option<i32> {
+    match vk {
+        0x31..=0x33 => Some(10 + (vk - 0x31) as i32),
+        0x61..=0x63 => Some(10 + (vk - 0x61) as i32),
+        v if v == VK_RETURN.0 as u32 => Some(13),
+        0x44 => Some(14),
+        0x46 => Some(15),
+        v if v == VK_ESCAPE.0 as u32 => Some(16),
+        _ => None,
+    }
+}
+
+/// Turn the card's keys on or off. They are read by a low-level keyboard
+/// hook, not RegisterHotKey: other apps often own Esc as a global hotkey
+/// (RegisterHotKey fails with 1409), and the hook sees keys before hotkeys.
+/// The hook lives only while a keyboard card is open, on its own thread,
+/// because a low-level hook must answer within ~300 ms.
 unsafe fn set_keyboard_keys(on: bool) {
     if KEYBOARD.swap(on, Ordering::Relaxed) == on {
         return;
     }
-    for (id, vk) in HK_KEYS {
-        if on {
-            let _ = RegisterHotKey(HWND::default(), id, MOD_NOREPEAT, vk);
-        } else {
-            let _ = UnregisterHotKey(HWND::default(), id);
+    if !on {
+        return; // the hook thread sees the flag and unhooks itself
+    }
+    let gen = KB_GEN.fetch_add(1, Ordering::Relaxed) + 1;
+    PENDING_KEY.store(-1, Ordering::Relaxed);
+    std::thread::spawn(move || unsafe {
+        let hinst = match GetModuleHandleW(None) {
+            Ok(h) => h,
+            Err(_) => return,
+        };
+        let hook = match SetWindowsHookExW(WH_KEYBOARD_LL, Some(card_key_hook), HINSTANCE(hinst.0), 0) {
+            Ok(h) => h,
+            Err(e) => {
+                crate::logging::log_error("squiggle", &format!("card keys: keyboard hook failed: {e}"));
+                return;
+            }
+        };
+        let mut msg = MSG::default();
+        while KEYBOARD.load(Ordering::Relaxed) && KB_GEN.load(Ordering::Relaxed) == gen {
+            // Hook callbacks run inside this message pump.
+            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        let _ = UnhookWindowsHookEx(hook);
+    });
+}
+
+/// Swallows the card keys (when no Ctrl/Alt/Win is held) and hands them to
+/// the overlay thread. Everything else passes through untouched.
+unsafe extern "system" fn card_key_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if code >= 0 && KEYBOARD.load(Ordering::Relaxed) {
+        let kb = &*(lp.0 as *const KBDLLHOOKSTRUCT);
+        let held = |vk: VIRTUAL_KEY| GetAsyncKeyState(vk.0 as i32) as u16 & 0x8000 != 0;
+        if let Some(id) = card_key_id(kb.vkCode) {
+            if !(held(VK_CONTROL) || held(VK_MENU) || held(VK_LWIN) || held(VK_RWIN)) {
+                if matches!(wp.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN) {
+                    PENDING_KEY.store(id, Ordering::Relaxed);
+                }
+                return LRESULT(1); // swallow the down and the up
+            }
         }
     }
+    CallNextHookEx(None, code, wp, lp)
 }
 
 /// Split a message into at most two lines of `width` chars, ending with an
@@ -911,6 +964,10 @@ fn run(rx: &Receiver<Vec<SquiggleInfo>>, action_tx: &Sender<OverlayAction>) {
             }
 
             // Keyboard: jump to the next issue, or act on the open card.
+            let card_key = PENDING_KEY.swap(-1, Ordering::Relaxed);
+            if card_key >= 0 {
+                hotkeys.push(card_key);
+            }
             for id in hotkeys {
                 let keyboard_card = popup.shown && KEYBOARD.load(Ordering::Relaxed);
                 match id {
@@ -1371,6 +1428,18 @@ mod card_tests {
         assert!(lines.iter().all(|l| l.chars().count() <= 42), "{lines:?}");
         assert!(lines[1].ends_with('…'));
         assert!(lines[0].starts_with("This sentence uses"));
+    }
+
+    #[test]
+    fn card_keys_map_to_their_actions_and_other_keys_pass() {
+        assert_eq!(card_key_id(b'1' as u32), Some(10));
+        assert_eq!(card_key_id(0x63), Some(12)); // numpad 3
+        assert_eq!(card_key_id(VK_RETURN.0 as u32), Some(13));
+        assert_eq!(card_key_id(b'D' as u32), Some(14));
+        assert_eq!(card_key_id(b'F' as u32), Some(15));
+        assert_eq!(card_key_id(VK_ESCAPE.0 as u32), Some(16));
+        assert_eq!(card_key_id(b'4' as u32), None);
+        assert_eq!(card_key_id(b'A' as u32), None);
     }
 
     #[test]
