@@ -83,7 +83,7 @@ export default function Guide() {
             <div className="flex flex-col md:flex-row md:items-start gap-8">
               <div className="flex-1">
                 <p className="text-base text-sv-muted max-w-[65ch] mb-8 leading-relaxed">
-                  Silent Voice underlines spelling errors in <span className="border-b-2 border-red-500 pb-0.5 font-medium text-sv-text">red</span> and grammar issues in <span className="border-b-2 border-blue-500 pb-0.5 font-medium text-sv-text">blue</span> as you type in almost any app's text field (English only).
+                  Silent Voice underlines spelling errors in <span className="border-b-2 border-red-500 pb-0.5 font-medium text-sv-text">red</span> and grammar issues in <span className="border-b-2 border-blue-500 pb-0.5 font-medium text-sv-text">blue</span> as you type in almost any app's text field (English only). With "Suggest clearer wording" on, wordy phrases get a <span className="border-b-2 border-violet-500 pb-0.5 font-medium text-sv-text">purple</span> underline with a shorter version.
                 </p>
                 <div className="max-w-[65ch] space-y-4 text-sm text-sv-muted leading-relaxed">
                   <p>Hover over an underline for about a quarter second to see what's wrong along with up to 3 smart suggestions. Click a suggestion to replace the word instantly. Your clipboard and the app's undo history remain completely untouched.</p>

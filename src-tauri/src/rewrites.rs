@@ -12,8 +12,11 @@
 use crate::proofread::ProofIssue;
 use crate::system::inline_types::CLARITY_KIND;
 
-/// The CoEdIT task prompt for clarity edits.
-pub const INSTRUCTION: &str = "Make the sentence clear";
+/// The CoEdIT task prompt. Compared on sample sentences (`live_compare_
+/// instructions`): "Make the sentence clear" left most wordy phrases alone,
+/// "more concise" only reordered, "Remove unnecessary words" lowercased
+/// sentence starts. "Simpler" turned "due to the fact that" into "because".
+pub const INSTRUCTION: &str = "Make the sentence simpler";
 const MIN_WORDS: usize = 5;
 const MAX_WORDS: usize = 60;
 /// Sentences rewritten per pass; earlier results come from CoEdIT's cache.
@@ -130,7 +133,9 @@ pub fn suggest(
         }
         let sentence: String = chars[span.0..span.1].iter().collect();
         let new = rewrite(&sentence);
-        if new.trim() != sentence.trim() {
+        // Clearer here means shorter: a same-length rewrite is a paraphrase
+        // ("work" -> "job"), not an improvement worth an underline.
+        if new.split_whitespace().count() < sentence.split_whitespace().count() {
             out.extend(clarity_issue(&chars, span, &new));
         }
     }
@@ -186,6 +191,57 @@ mod tests {
     fn an_unchanged_rewrite_gives_no_underline() {
         let t = chars("This sentence is already perfectly clear.");
         assert!(clarity_issue(&t, (0, t.len()), "This sentence is already perfectly clear.").is_none());
+    }
+
+    /// Real CoEdIT on sample sentences; prints what it suggests and how long
+    /// it takes. Needs the model:
+    /// `cargo test --no-default-features --lib rewrites::tests::live -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn live_clarity_suggestions() {
+        assert!(crate::models::registry::coedit_installed(), "CoEdIT model not installed");
+        let text = "We will make a decision about the budget at some point in the near future. \
+                    Due to the fact that the server was down, the team was not able to finish the work. \
+                    The meeting is on Tuesday at three. \
+                    In my personal opinion, it is very important to actually read the whole report.";
+        for pass in ["cold", "warm"] {
+            let t = std::time::Instant::now();
+            let out = suggest(text, &[], &|| false, &|s| crate::coedit::rewrite(INSTRUCTION, s));
+            println!("{pass} pass: {} suggestions in {}ms", out.len(), t.elapsed().as_millis());
+            for i in &out {
+                let old: String = text.chars().skip(i.start).take(i.end - i.start).collect();
+                println!("  {old:?} -> {:?}", i.suggestions[0]);
+            }
+        }
+    }
+
+    /// Raw model output per instruction and sentence, with timings, for
+    /// choosing INSTRUCTION. Needs the model.
+    #[test]
+    #[ignore]
+    fn live_compare_instructions() {
+        let sentences = [
+            "We will make a decision about the budget at some point in the near future.",
+            "Due to the fact that the server was down, the team was not able to finish the work.",
+            "In my personal opinion, it is very important to actually read the whole report.",
+            "The meeting is on Tuesday at three.",
+        ];
+        let _ = crate::coedit::rewrite("Fix grammar", "Warm the model up first."); // load once
+        for instr in ["Make the sentence clear", "Make this more concise", "Make the sentence simpler", "Remove unnecessary words"] {
+            println!("== {instr}");
+            for s in sentences {
+                let t = std::time::Instant::now();
+                let out = crate::coedit::rewrite(instr, s);
+                println!("  {}ms  {:?}", t.elapsed().as_millis(), out);
+            }
+        }
+    }
+
+    #[test]
+    fn a_rewrite_that_is_not_shorter_is_not_suggested() {
+        let text = "The team was not able to finish the work today.";
+        let out = suggest(text, &[], &|| false, &|s| s.replace("work", "job"));
+        assert!(out.is_empty());
     }
 
     #[test]

@@ -189,6 +189,27 @@ and the lint for the text typed just before it never showed up in the log.
 Nothing in step 7 touches the lint worker. Needs a look (maybe a GECToR run
 that can't be cancelled mid-sentence while the CPU is busy).
 
+**Step 8 (2026-11-27).** Issues carry a category: spelling (red), grammar
+(blue), clarity (purple), in the Win32 overlay, the popup title ("Clearer
+Wording") and the web overlay. A new setting, "Suggest clearer wording" (off
+by default; needs the CoEdIT model), adds a second phase to the lint worker:
+1.2 s after typing stops, CoEdIT rewrites each finished sentence that has no
+error underline (`rewrites.rs`, max 8 per pass, cached). The rewrite is
+diffed word by word and only the changed words are underlined, with the new
+wording as the one suggestion, so the step-6 fix path applies it.
+
+Instruction choice, measured on 4 sample sentences (debug build, 0.5-1.9 s
+per sentence once loaded): "Make the sentence clear" fixed 1 of 3 wordy
+sentences; "Make this more concise" only reordered; "Remove unnecessary
+words" lowercased sentence starts; "Make the sentence simpler" fixed all 3
+("due to the fact that" -> "because", "in my personal opinion" -> "in my
+opinion"). Rewrites must be shorter than the original, which drops plain
+paraphrases. Cold pass with model load: ~13 s for 4 sentences.
+
+Not yet tested end to end in the running app (the PC was in use); the logic
+is covered by unit tests and the live model tests
+(`rewrites::tests::live_*`, ignored by default).
+
 **Expected gain.** Steps 1-4 remove most of the per-tick work: about 2,000 COM
 calls/s go to almost none when idle, and the lint stops blocking the drawing.
 That is where "much faster" comes from. Step 0 will give the real before/after
