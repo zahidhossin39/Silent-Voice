@@ -58,8 +58,36 @@ impl Category {
 /// or adding to the vocabulary.
 pub enum OverlayAction {
     Fix { start: usize, end: usize, expected: String, replacement: String },
+    /// "Fix all": every fix from `fixable`, applied by the watcher from the
+    /// end of the text backwards so earlier offsets stay valid.
+    FixAll { fixes: Vec<FixRequest> },
     Dismiss { word: String },
     AddToVocab { word: String },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FixRequest {
+    pub start: usize,
+    pub end: usize,
+    pub expected: String,
+    pub replacement: String,
+}
+
+/// What "Fix all" applies: the first suggestion of every spelling or grammar
+/// issue on screen, once per issue (a wrapped issue has several strips).
+/// Clarity rewrites are left out: they change meaning-bearing wording and
+/// should be read one at a time.
+pub fn fixable(infos: &[SquiggleInfo]) -> Vec<FixRequest> {
+    let mut out: Vec<FixRequest> = Vec::new();
+    for s in infos {
+        if s.category == Category::Clarity || out.iter().any(|f| f.start == s.start && f.end == s.end) {
+            continue;
+        }
+        if let Some(r) = s.suggestions.first() {
+            out.push(FixRequest { start: s.start, end: s.end, expected: s.expected.clone(), replacement: r.clone() });
+        }
+    }
+    out
 }
 
 /// Which apps the inline checker skips. Code editors, IDEs, terminals and
@@ -140,6 +168,34 @@ pub fn is_ignored_app(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn strip(start: usize, category: Category, suggestions: &[&str]) -> SquiggleInfo {
+        SquiggleInfo {
+            x: 0,
+            y: 0,
+            w: 10,
+            h: 10,
+            category,
+            message: String::new(),
+            suggestions: suggestions.iter().map(|s| s.to_string()).collect(),
+            start,
+            end: start + 3,
+            expected: "teh".into(),
+        }
+    }
+
+    #[test]
+    fn fix_all_takes_one_fix_per_issue_and_skips_clarity_and_unfixable() {
+        let infos = vec![
+            strip(0, Category::Spelling, &["the", "tea"]),
+            strip(0, Category::Spelling, &["the", "tea"]), // same issue, second line
+            strip(10, Category::Grammar, &[]),              // nothing to apply
+            strip(20, Category::Clarity, &["shorter"]),
+            strip(30, Category::Grammar, &[""]),            // a removal is still a fix
+        ];
+        let got: Vec<(usize, String)> = fixable(&infos).into_iter().map(|f| (f.start, f.replacement)).collect();
+        assert_eq!(got, vec![(0, "the".into()), (30, String::new())]);
+    }
 
     #[test]
     fn a_user_rule_overrides_a_built_in_ignore() {

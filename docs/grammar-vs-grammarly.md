@@ -210,6 +210,23 @@ Not yet tested end to end in the running app (the PC was in use); the logic
 is covered by unit tests and the live model tests
 (`rewrites::tests::live_*`, ignored by default).
 
+**Step 9 (2026-11-28, Windows only).** The card shows the issue's
+explanation on up to two lines (wrapped, not cut at 40 chars). The footer
+has "Add word", "Dismiss" and, when 2 or more issues on screen have a fix,
+"Fix all N". Fix all takes the first suggestion of every spelling and
+grammar issue (`inline_types::fixable`, clarity rewrites left out: they
+should be read one at a time) and applies them from the end of the text
+backwards, so earlier offsets stay valid; any that no longer match are
+skipped and logged. **Alt+Shift+G** opens the card on the first issue in
+reading order, and pressing it again moves to the next one. While that
+keyboard card is open, 1-3 or Enter applies a suggestion, D dismisses, F
+fixes all and Esc closes; those keys are registered only while it is open
+(and released after 20 s), so normal typing is never captured. A keyboard
+card stays open when the mouse is elsewhere. If another app owns
+Alt+Shift+G, the log says so. The Mac/web overlay has no card keys yet.
+Not yet tried by hand in the running app; wrapping and issue order are unit
+tested.
+
 **Expected gain.** Steps 1-4 remove most of the per-tick work: about 2,000 COM
 calls/s go to almost none when idle, and the lint stops blocking the drawing.
 That is where "much faster" comes from. Step 0 will give the real before/after

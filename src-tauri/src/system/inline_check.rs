@@ -475,6 +475,24 @@ fn watcher(app: AppHandle) {
                         }
                         check_needed = true;
                     }
+                    OverlayAction::FixAll { mut fixes } => {
+                        // Last first: a fix only moves text after it, so the
+                        // offsets of the fixes still to come stay valid.
+                        fixes.sort_by(|a, b| b.start.cmp(&a.start));
+                        let total = fixes.len();
+                        let mut done = 0;
+                        for f in fixes {
+                            match apply_fix(&automation, f.start, f.end, &f.expected, &f.replacement) {
+                                Ok(()) => done += 1,
+                                Err(e) => crate::logging::log_error(
+                                    "inline_check",
+                                    &format!("fix all: {:?} skipped: {e}", f.expected),
+                                ),
+                            }
+                        }
+                        crate::logging::log_info("inline_check", &format!("fix all: {done} of {total} applied"));
+                        check_needed = true;
+                    }
                     OverlayAction::Dismiss { word } => {
                         forget_learned(&word);
                         crate::logging::log_info(

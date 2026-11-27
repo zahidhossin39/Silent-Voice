@@ -30,9 +30,12 @@ use windows::Win32::Graphics::Gdi::{
     CreatePen, PS_SOLID, RoundRect,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_NOREPEAT, MOD_SHIFT, VK_ESCAPE, VK_RETURN,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, SetWindowsHookExW, GetMessageW, WH_MOUSE_LL, WM_MOUSEWHEEL,
-    WM_MOUSEHWHEEL,
+    WM_MOUSEHWHEEL, WM_HOTKEY,
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos, PeekMessageW,
     RegisterClassW, SetWindowPos, ShowWindow, TranslateMessage, UpdateLayeredWindow,
     HWND_TOPMOST, MA_NOACTIVATE, MSG, PM_REMOVE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
@@ -223,6 +226,92 @@ static PICKER: AtomicBool = AtomicBool::new(false);
 static POPUP_POS_X: AtomicI32 = AtomicI32::new(0);
 static POPUP_POS_Y: AtomicI32 = AtomicI32::new(0);
 static NEEDS_REDRAW: AtomicBool = AtomicBool::new(false);
+/// Lines in the popup's explanation (1 or 2).
+static SUB_LINES: AtomicI32 = AtomicI32::new(1);
+/// How many fixes "Fix all" would apply; the button shows only for 2 or more.
+static FIX_ALL_COUNT: AtomicI32 = AtomicI32::new(0);
+/// The popup was opened from the keyboard (Alt+Shift+G) and its keys
+/// (1-3, Enter, D, F, Esc) are registered. They are held only while that
+/// popup is open, so ordinary typing is never captured.
+static KEYBOARD: AtomicBool = AtomicBool::new(false);
+const KEY_HINT_H: i32 = 26;
+/// Explanation line width in chars (15 px Segoe UI fits ~42 in the card).
+const SUB_CHARS: usize = 42;
+
+/// Hotkey ids. Jump is registered for the overlay thread's lifetime; the
+/// rest only while a keyboard-opened popup is showing.
+const HK_JUMP: i32 = 1;
+const HK_KEYS: [(i32, u32); 7] = [
+    (10, b'1' as u32),
+    (11, b'2' as u32),
+    (12, b'3' as u32),
+    (13, VK_RETURN.0 as u32),
+    (14, b'D' as u32),
+    (15, b'F' as u32),
+    (16, VK_ESCAPE.0 as u32),
+];
+
+fn rows_top() -> i32 {
+    ROWS_TOP + (SUB_LINES.load(Ordering::Relaxed) - 1).max(0) * SUB_H
+}
+
+/// Register or release the popup's keys. Must run on the overlay thread
+/// (hotkeys belong to the thread that registered them).
+unsafe fn set_keyboard_keys(on: bool) {
+    if KEYBOARD.swap(on, Ordering::Relaxed) == on {
+        return;
+    }
+    for (id, vk) in HK_KEYS {
+        if on {
+            let _ = RegisterHotKey(HWND::default(), id, MOD_NOREPEAT, vk);
+        } else {
+            let _ = UnregisterHotKey(HWND::default(), id);
+        }
+    }
+}
+
+/// Split a message into at most two lines of `width` chars, ending with an
+/// ellipsis when it doesn't fit.
+fn wrap2(msg: &str, width: usize) -> Vec<String> {
+    let mut lines: Vec<String> = vec![String::new()];
+    for w in msg.split_whitespace() {
+        let len = lines.last().map_or(0, |l| l.chars().count());
+        if len > 0 && len + 1 + w.chars().count() > width {
+            if lines.len() == 2 {
+                if let Some(l) = lines.last_mut() {
+                    *l = l.chars().take(width - 1).collect::<String>() + "…";
+                }
+                return lines;
+            }
+            lines.push(String::new());
+        }
+        if let Some(l) = lines.last_mut() {
+            if !l.is_empty() {
+                l.push(' ');
+            }
+            l.push_str(w);
+        }
+    }
+    for l in &mut lines {
+        if l.chars().count() > width {
+            *l = l.chars().take(width - 1).collect::<String>() + "…";
+        }
+    }
+    lines
+}
+
+/// One index per issue (the first strip of each), in reading order, for
+/// stepping through issues with the keyboard.
+fn issue_order(infos: &[SquiggleInfo]) -> Vec<usize> {
+    let mut order: Vec<usize> = Vec::new();
+    for (i, s) in infos.iter().enumerate() {
+        if !order.iter().any(|&j| infos[j].start == s.start && infos[j].end == s.end) {
+            order.push(i);
+        }
+    }
+    order.sort_by_key(|&i| (infos[i].y, infos[i].x));
+    order
+}
 
 fn popup_rows() -> &'static Mutex<Vec<String>> {
     POPUP_ROWS.get_or_init(|| Mutex::new(Vec::new()))
@@ -233,17 +322,17 @@ fn popup_msg() -> &'static Mutex<String> {
 
 fn get_popup_height(n_rows: i32, is_picker: bool) -> i32 {
     if is_picker {
-        ROWS_TOP + n_rows * ROW_H + PAD
+        rows_top() + n_rows * ROW_H + PAD
     } else {
-        let footer_top = ROWS_TOP + n_rows * ROW_H + 10;
-        footer_top + 52
+        let footer_top = rows_top() + n_rows * ROW_H + 10;
+        footer_top + 52 + if KEYBOARD.load(Ordering::Relaxed) { KEY_HINT_H } else { 0 }
     }
 }
 
 fn hit_at(x: i32, y: i32) -> i32 {
     let n = popup_rows().lock().map(|r| r.len() as i32).unwrap_or(0);
     for i in 0..n {
-        let top = ROWS_TOP + i * ROW_H;
+        let top = rows_top() + i * ROW_H;
         if y >= top && y < top + ROW_H && x >= 0 && x <= POPUP_W {
             return i;
         }
@@ -251,13 +340,16 @@ fn hit_at(x: i32, y: i32) -> i32 {
     if PICKER.load(Ordering::Relaxed) {
         return -1;
     }
-    let footer_top = ROWS_TOP + n * ROW_H + 10;
+    let footer_top = rows_top() + n * ROW_H + 10;
     if y >= footer_top && y < footer_top + 52 {
-        if x >= PAD - 4 && x < 190 {
+        if x >= PAD - 4 && x < 116 {
             return 100;
         }
-        if x >= 196 && x <= POPUP_W - PAD {
+        if (116..212).contains(&x) {
             return 101;
+        }
+        if x >= 212 && x <= POPUP_W - 8 && FIX_ALL_COUNT.load(Ordering::Relaxed) >= 2 {
+            return 102;
         }
     }
     -1
@@ -373,24 +465,19 @@ unsafe fn render_popup(hwnd: HWND, x: i32, y: i32) {
     let _ = TextOutW(memdc, PAD, PAD, &title_utf16);
 
     // 4. Draw Subtitle
-    let subtitle_text = if is_picker {
-        "Choose the word to add".to_string()
-    } else {
-        let mut msg = message.clone();
-        if msg.chars().count() > 40 {
-            msg = msg.chars().take(39).collect::<String>() + "…";
-        }
-        msg
-    };
+    // The explanation ("why"), already wrapped to two lines by show_popup.
+    let subtitle_text = if is_picker { "Choose the word to add".to_string() } else { message.clone() };
     SelectObject(memdc, font_sub);
     SetTextColor(memdc, COLORREF(surface.muted));
-    let sub_utf16: Vec<u16> = subtitle_text.encode_utf16().collect();
-    let _ = TextOutW(memdc, PAD, PAD + TITLE_H + 4, &sub_utf16);
+    for (k, line) in subtitle_text.lines().take(2).enumerate() {
+        let sub_utf16: Vec<u16> = line.encode_utf16().collect();
+        let _ = TextOutW(memdc, PAD, PAD + TITLE_H + 4 + k as i32 * SUB_H, &sub_utf16);
+    }
 
     // 5. Draw Separators between suggestion rows
     let sep_brush = CreateSolidBrush(COLORREF(surface.line));
     for i in 0..(n - 1) {
-        let sep_y = ROWS_TOP + (i + 1) * ROW_H;
+        let sep_y = rows_top() + (i + 1) * ROW_H;
         FillRect(
             memdc,
             &RECT {
@@ -407,7 +494,7 @@ unsafe fn render_popup(hwnd: HWND, x: i32, y: i32) {
     // 6. Draw Suggestion rows
     SelectObject(memdc, font_row);
     for (i, row) in rows.iter().enumerate() {
-        let top = ROWS_TOP + i as i32 * ROW_H;
+        let top = rows_top() + i as i32 * ROW_H;
         let is_hovered = i as i32 == hover;
         if is_hovered {
             let hb = CreateSolidBrush(COLORREF(hover_color(&surface, accent)));
@@ -436,7 +523,7 @@ unsafe fn render_popup(hwnd: HWND, x: i32, y: i32) {
 
     // 7. Draw Footer (normal mode only)
     if !is_picker {
-        let footer_top = ROWS_TOP + n * ROW_H + 10;
+        let footer_top = rows_top() + n * ROW_H + 10;
         let footer_bg = CreateSolidBrush(COLORREF(surface.footer_bg));
         FillRect(
             memdc,
@@ -444,7 +531,7 @@ unsafe fn render_popup(hwnd: HWND, x: i32, y: i32) {
                 left: 0,
                 top: footer_top,
                 right: POPUP_W,
-                bottom: footer_top + 52,
+                bottom: height,
             },
             footer_bg,
         );
@@ -460,7 +547,7 @@ unsafe fn render_popup(hwnd: HWND, x: i32, y: i32) {
         let _ = TextOutW(memdc, PAD, footer_top + 17, &glyph_add_utf16);
 
         SelectObject(memdc, font_footer_label);
-        let label_add_utf16: Vec<u16> = "Add to Dictionary".encode_utf16().collect();
+        let label_add_utf16: Vec<u16> = "Add word".encode_utf16().collect();
         let _ = TextOutW(memdc, PAD + 26, footer_top + 18, &label_add_utf16);
 
         // Draw 'Dismiss'
@@ -470,11 +557,32 @@ unsafe fn render_popup(hwnd: HWND, x: i32, y: i32) {
         SelectObject(memdc, font_footer_glyph);
         SetTextColor(memdc, COLORREF(dismiss_color));
         let glyph_dismiss_utf16: Vec<u16> = vec![0xE711];
-        let _ = TextOutW(memdc, 200, footer_top + 17, &glyph_dismiss_utf16);
+        let _ = TextOutW(memdc, 122, footer_top + 17, &glyph_dismiss_utf16);
 
         SelectObject(memdc, font_footer_label);
         let label_dismiss_utf16: Vec<u16> = "Dismiss".encode_utf16().collect();
-        let _ = TextOutW(memdc, 226, footer_top + 18, &label_dismiss_utf16);
+        let _ = TextOutW(memdc, 148, footer_top + 18, &label_dismiss_utf16);
+
+        // 'Fix all N' (only when it would fix 2 or more)
+        let fix_all = FIX_ALL_COUNT.load(Ordering::Relaxed);
+        if fix_all >= 2 {
+            let color = if hover == 102 { accent_colorref(accent) } else { surface.footer_fg };
+            SelectObject(memdc, font_footer_glyph);
+            SetTextColor(memdc, COLORREF(color));
+            let _ = TextOutW(memdc, 218, footer_top + 17, &[0xE73E]); // CheckMark
+            SelectObject(memdc, font_footer_label);
+            let label: Vec<u16> = format!("Fix all {fix_all}").encode_utf16().collect();
+            let _ = TextOutW(memdc, 244, footer_top + 18, &label);
+        }
+
+        // Keyboard hint, only for a popup opened with Alt+Shift+G.
+        if KEYBOARD.load(Ordering::Relaxed) {
+            SelectObject(memdc, font_sub);
+            SetTextColor(memdc, COLORREF(surface.muted));
+            let hint = if fix_all >= 2 { "Enter apply · D dismiss · F fix all · Esc" } else { "Enter apply · D dismiss · Esc close" };
+            let hint_utf16: Vec<u16> = hint.encode_utf16().collect();
+            let _ = TextOutW(memdc, PAD, footer_top + 52, &hint_utf16);
+        }
     }
 
 
@@ -716,6 +824,14 @@ fn run(rx: &Receiver<Vec<SquiggleInfo>>, action_tx: &Sender<OverlayAction>) {
 
         OVERLAY_HWND.store(overlay_hwnd.0 as isize, Ordering::Relaxed);
 
+        // Alt+Shift+G opens the card on the next issue. `run` restarts on
+        // a panic on this same thread, so drop any earlier registration first.
+        let _ = UnregisterHotKey(HWND::default(), HK_JUMP);
+        if let Err(e) = RegisterHotKey(HWND::default(), HK_JUMP, MOD_ALT | MOD_SHIFT | MOD_NOREPEAT, b'G' as u32) {
+            crate::logging::log_error("squiggle", &format!("Alt+Shift+G is taken by another app: {e}"));
+        }
+        let mut keyboard_since = Instant::now();
+
         let mut overlay = Overlay {
             hwnd: overlay_hwnd,
             x: 0,
@@ -741,7 +857,13 @@ fn run(rx: &Receiver<Vec<SquiggleInfo>>, action_tx: &Sender<OverlayAction>) {
 
         loop {
             let mut msg = MSG::default();
+            let mut hotkeys: Vec<i32> = Vec::new();
             while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                // Thread hotkeys arrive with no window, so catch them here.
+                if msg.message == WM_HOTKEY {
+                    hotkeys.push(msg.wParam.0 as i32);
+                    continue;
+                }
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
@@ -788,6 +910,51 @@ fn run(rx: &Receiver<Vec<SquiggleInfo>>, action_tx: &Sender<OverlayAction>) {
                 push_overlay(&mut overlay);
             }
 
+            // Keyboard: jump to the next issue, or act on the open card.
+            for id in hotkeys {
+                let keyboard_card = popup.shown && KEYBOARD.load(Ordering::Relaxed);
+                match id {
+                    HK_JUMP => {
+                        let order = issue_order(&infos);
+                        if order.is_empty() {
+                            continue;
+                        }
+                        let next = if keyboard_card {
+                            let cur = &infos[popup.info_idx];
+                            order
+                                .iter()
+                                .position(|&i| infos[i].start == cur.start && infos[i].end == cur.end)
+                                .map_or(0, |p| (p + 1) % order.len())
+                        } else {
+                            0
+                        };
+                        if popup.shown {
+                            hide_popup(&mut popup);
+                        }
+                        set_keyboard_keys(true); // before show_popup: the card is taller with the hint
+                        show_popup(&mut popup, &infos, order[next]);
+                        hover_since = None;
+                        outside_since = None;
+                        keyboard_since = Instant::now();
+                    }
+                    10..=12 if keyboard_card => CLICKED_ROW.store(id - 10, Ordering::Relaxed),
+                    13 if keyboard_card => CLICKED_ROW.store(0, Ordering::Relaxed),
+                    14 if keyboard_card => CLICKED_ROW.store(101, Ordering::Relaxed),
+                    15 if keyboard_card && FIX_ALL_COUNT.load(Ordering::Relaxed) >= 2 => {
+                        CLICKED_ROW.store(102, Ordering::Relaxed)
+                    }
+                    16 if keyboard_card => {
+                        hide_popup(&mut popup);
+                        hover_since = None;
+                    }
+                    _ => {}
+                }
+            }
+            // A forgotten keyboard card must not hold those keys forever.
+            if KEYBOARD.load(Ordering::Relaxed) && keyboard_since.elapsed() > Duration::from_secs(20) {
+                hide_popup(&mut popup);
+            }
+
             // Suggestion click?
             let clicked = CLICKED_ROW.swap(-1, Ordering::Relaxed);
             if clicked != -1 && popup.shown {
@@ -828,6 +995,7 @@ fn run(rx: &Receiver<Vec<SquiggleInfo>>, action_tx: &Sender<OverlayAction>) {
                     } else if clicked == 100 {
                         // Enter picker mode
                         PICKER.store(true, Ordering::Relaxed);
+                        SUB_LINES.store(1, Ordering::Relaxed);
                         let mut picker_rows = vec![info.expected.clone()];
                         picker_rows.extend(info.suggestions.iter().filter(|s| !s.trim().is_empty()).take(3).cloned());
                         if let Ok(mut r) = popup_rows().lock() {
@@ -856,6 +1024,13 @@ fn run(rx: &Receiver<Vec<SquiggleInfo>>, action_tx: &Sender<OverlayAction>) {
                         let _ = action_tx.send(OverlayAction::Dismiss {
                             word: info.expected.clone(),
                         });
+                        hide_popup(&mut popup);
+                        hover_since = None;
+                    } else if clicked == 102 {
+                        let fixes = super::inline_types::fixable(&infos);
+                        if fixes.len() >= 2 {
+                            let _ = action_tx.send(OverlayAction::FixAll { fixes });
+                        }
                         hide_popup(&mut popup);
                         hover_since = None;
                     }
@@ -888,7 +1063,7 @@ fn run(rx: &Receiver<Vec<SquiggleInfo>>, action_tx: &Sender<OverlayAction>) {
                     (None, _) => hover_since = None,
                 }
             } else {
-                let inside = over_popup || over_idx == Some(popup.info_idx);
+                let inside = over_popup || over_idx == Some(popup.info_idx) || KEYBOARD.load(Ordering::Relaxed);
                 if inside {
                     outside_since = None;
                 } else {
@@ -963,10 +1138,10 @@ unsafe fn show_popup(popup: &mut Popup, infos: &[SquiggleInfo], idx: usize) {
             s.clone()
         }
     }).collect();
-    let mut message = info.message.clone();
-    if message.chars().count() > 40 {
-        message = message.chars().take(39).collect::<String>() + "…";
-    }
+    let lines = wrap2(&info.message, SUB_CHARS);
+    SUB_LINES.store(lines.len() as i32, Ordering::Relaxed);
+    let message = lines.join("\n");
+    FIX_ALL_COUNT.store(super::inline_types::fixable(infos).len() as i32, Ordering::Relaxed);
     if let Ok(mut r) = popup_rows().lock() {
         *r = rows.clone();
     }
@@ -1007,6 +1182,7 @@ unsafe fn show_popup(popup: &mut Popup, infos: &[SquiggleInfo], idx: usize) {
 }
 
 unsafe fn hide_popup(popup: &mut Popup) {
+    set_keyboard_keys(false);
     let _ = ShowWindow(popup.hwnd, SW_HIDE);
     popup.shown = false;
     PICKER.store(false, Ordering::Relaxed);
@@ -1176,4 +1352,43 @@ unsafe fn push_overlay(overlay: &mut Overlay) {
     SelectObject(memdc, old);
     let _ = DeleteDC(memdc);
     ReleaseDC(None, screen);
+}
+
+#[cfg(test)]
+mod card_tests {
+    use super::*;
+
+    #[test]
+    fn a_short_message_stays_on_one_line() {
+        assert_eq!(wrap2("Did you mean \"the\"?", 42), vec!["Did you mean \"the\"?"]);
+    }
+
+    #[test]
+    fn a_long_message_wraps_to_two_lines_and_then_ellipsizes() {
+        let msg = "This sentence uses a passive construction where an active verb would read more directly and clearly to most people";
+        let lines = wrap2(msg, 42);
+        assert_eq!(lines.len(), 2);
+        assert!(lines.iter().all(|l| l.chars().count() <= 42), "{lines:?}");
+        assert!(lines[1].ends_with('…'));
+        assert!(lines[0].starts_with("This sentence uses"));
+    }
+
+    #[test]
+    fn issues_are_visited_in_reading_order_once_each() {
+        let s = |start: usize, x: i32, y: i32| SquiggleInfo {
+            x,
+            y,
+            w: 10,
+            h: 10,
+            category: Category::Grammar,
+            message: String::new(),
+            suggestions: vec![],
+            start,
+            end: start + 1,
+            expected: String::new(),
+        };
+        // Issue 5 wraps (two strips); issue 9 is on the first line.
+        let infos = vec![s(5, 300, 20), s(5, 0, 40), s(9, 100, 20), s(1, 10, 20)];
+        assert_eq!(issue_order(&infos), vec![3, 2, 0]);
+    }
 }
