@@ -323,6 +323,20 @@ export const SETTINGS: SettingDef[] = [
     render: (c, label) => <CoeditControl c={c} label={label} />,
   },
   {
+    id: "rewrites",
+    topic: "writing",
+    tier: "advanced",
+    label: "Suggest clearer wording",
+    info: "When you pause typing, the grammar model rereads each finished sentence and underlines wordy parts in purple with a clearer version. Uses a lot of CPU for a second or two per sentence.",
+    keywords: "clarity rewrite clearer wording concise coedit purple",
+    visible: (c) => c.s.inline_proofread && c.coeditReady,
+    requires: "coedit",
+    requiresLabel: "Fix grammar before pasting",
+    render: (c, label) => (
+      <Toggle label={label} checked={c.s.inline_rewrites} onChange={(v) => c.set({ inline_rewrites: v })} />
+    ),
+  },
+  {
     id: "profiles",
     topic: "writing",
     tier: "advanced",

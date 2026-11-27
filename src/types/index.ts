@@ -244,6 +244,7 @@ export interface Settings {
   toggle_mode: boolean; // double-tap the hotkey to lock recording on; single press stops
   input_sensitivity: number; // 0-100 (Discord-style): how loud a sound must be to count as speech
   inline_proofread: boolean; // squiggles under spelling/grammar errors in any app's text field (English)
+  inline_rewrites: boolean; // purple "clearer wording" underlines from CoEdIT on finished sentences (needs the CoEdIT model)
   coedit_enabled: boolean; // AI grammar correction of dictated text (CoEdIT); off = raw transcript
   chunk_on_silence: boolean; // background transcription at natural silence boundaries
   proofread_disabled_rules: string[]; // Harper rule ids the user turned off (plus our "Filler" pseudo-rule)

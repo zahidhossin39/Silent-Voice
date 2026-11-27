@@ -8,6 +8,7 @@ pub mod mcp;
 mod models;
 mod onnx;
 mod proofread;
+mod rewrites;
 mod system;
 mod meeting_job;
 mod meeting_summary;
@@ -73,6 +74,9 @@ pub struct RuntimeConfig {
     // Inline proofreading: squiggles under spelling/grammar errors in ANY
     // app's focused text field (system/inline_check.rs). English-only.
     pub inline_proofread: bool,
+    // Purple "clearer wording" underlines from CoEdIT on finished sentences
+    // (rewrites.rs). Heavy on CPU, so off by default; needs the CoEdIT model.
+    pub inline_rewrites: bool,
     pub coedit_enabled: bool,
     // Transcribe natural speech chunks in background while hotkey is held.
     pub chunk_on_silence: bool,
@@ -155,6 +159,7 @@ impl Default for RuntimeConfig {
             toggle_mode: true,
             input_sensitivity: 50,
             inline_proofread: false,
+            inline_rewrites: false,
             coedit_enabled: false,
             chunk_on_silence: true,
             high_performance: false,
@@ -501,6 +506,7 @@ fn set_behavior(
     toggle_mode: bool,
     input_sensitivity: u32,
     inline_proofread: bool,
+    inline_rewrites: bool,
     high_performance: bool,
     performance_threads: u32,
     proofread_disabled_rules: Vec<String>,
@@ -519,6 +525,7 @@ fn set_behavior(
     cfg.toggle_mode = toggle_mode;
     cfg.input_sensitivity = input_sensitivity.min(100);
     cfg.inline_proofread = inline_proofread;
+    cfg.inline_rewrites = inline_rewrites;
     cfg.high_performance = high_performance;
     cfg.performance_threads = performance_threads;
     cfg.model_unload_minutes = model_unload_minutes;

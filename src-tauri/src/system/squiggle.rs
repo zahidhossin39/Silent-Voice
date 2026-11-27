@@ -48,6 +48,15 @@ const SQUIGGLE_H: i32 = 4;
 pub(crate) use super::inline_types::MAX_SQUIGGLES;
 const RED: u32 = 0xFFEF4444; // spelling (premultiplied BGRA as 0xAARRGGBB)
 const BLUE: u32 = 0xFF3B82F6; // grammar/style
+const PURPLE: u32 = 0xFF8B5CF6; // clarity (CoEdIT rewrite)
+
+fn strip_color(c: Category) -> u32 {
+    match c {
+        Category::Spelling => RED,
+        Category::Grammar => BLUE,
+        Category::Clarity => PURPLE,
+    }
+}
 
 // Popup metrics/colors (GDI COLORREF is 0x00BBGGRR).
 const POPUP_W: i32 = 340;
@@ -156,7 +165,7 @@ fn accent_colorref(accent: (u8, u8, u8)) -> u32 {
 // SquiggleInfo and OverlayAction moved to inline_types.rs so the macOS
 // renderer can share them; re-exported here since callers import them via
 // this module.
-pub use super::inline_types::{OverlayAction, SquiggleInfo};
+pub use super::inline_types::{Category, OverlayAction, SquiggleInfo};
 
 /// The wheel hook lives on its own thread with nothing but a message pump.
 /// A low-level hook is dispatched through the installing thread's message
@@ -208,7 +217,8 @@ static POPUP_ROWS: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
 static POPUP_MSG: OnceLock<Mutex<String>> = OnceLock::new();
 static HOVER_ROW: AtomicI32 = AtomicI32::new(-1);
 static CLICKED_ROW: AtomicI32 = AtomicI32::new(-1);
-static POPUP_SPELLING: AtomicBool = AtomicBool::new(false);
+/// Category of the issue the popup shows (Category as i32).
+static POPUP_CATEGORY: AtomicI32 = AtomicI32::new(Category::Grammar as i32);
 static PICKER: AtomicBool = AtomicBool::new(false);
 static POPUP_POS_X: AtomicI32 = AtomicI32::new(0);
 static POPUP_POS_Y: AtomicI32 = AtomicI32::new(0);
@@ -351,10 +361,10 @@ unsafe fn render_popup(hwnd: HWND, x: i32, y: i32) {
     let title_text = if is_picker {
         "Add to Dictionary"
     } else {
-        if POPUP_SPELLING.load(Ordering::Relaxed) {
-            "Spelling Insights"
-        } else {
-            "Grammar Insights"
+        match POPUP_CATEGORY.load(Ordering::Relaxed) {
+            c if c == Category::Spelling as i32 => "Spelling Insights",
+            c if c == Category::Clarity as i32 => "Clearer Wording",
+            _ => "Grammar Insights",
         }
     };
     let old_font = SelectObject(memdc, font_title);
@@ -942,9 +952,13 @@ fn popup_still_valid(popup: &Popup, new_infos: &[SquiggleInfo], old_infos: &[Squ
 unsafe fn show_popup(popup: &mut Popup, infos: &[SquiggleInfo], idx: usize) {
     let Some(info) = infos.get(idx) else { return };
     // No suggestions → still show the message so the user knows what's wrong.
+    // Display text only: a click applies the full suggestion from `info`.
+    // Rewrites can be long, and the row would be clipped at the popup edge.
     let rows: Vec<String> = info.suggestions.iter().take(3).map(|s| {
         if s.trim().is_empty() {
             "Remove".to_string()
+        } else if s.chars().count() > 30 {
+            s.chars().take(29).collect::<String>() + "…"
         } else {
             s.clone()
         }
@@ -961,7 +975,7 @@ unsafe fn show_popup(popup: &mut Popup, infos: &[SquiggleInfo], idx: usize) {
     }
     HOVER_ROW.store(-1, Ordering::Relaxed);
     PICKER.store(false, Ordering::Relaxed);
-    POPUP_SPELLING.store(info.spelling, Ordering::Relaxed);
+    POPUP_CATEGORY.store(info.category as i32, Ordering::Relaxed);
 
     let n = rows.len() as i32;
     let height = get_popup_height(n, false);
@@ -1092,7 +1106,7 @@ unsafe fn apply(
     for s in squiggles.iter().take(show) {
         let sw = s.w.clamp(4, 600);
         let strip_y = s.y + s.h - 2;
-        let color = if s.spelling { RED } else { BLUE };
+        let color = strip_color(s.category);
 
         for r in 0..3 {
             for cx in 0..sw {

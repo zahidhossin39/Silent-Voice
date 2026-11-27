@@ -62,6 +62,9 @@ const DEEP_IDLE_MS: u64 = 3000;
 /// Wait this long after the last text change before linting, so a burst of
 /// keystrokes costs one lint instead of one per poll.
 const LINT_DEBOUNCE_MS: u64 = 100;
+/// Clarity rewrites start only after this long without new text: CoEdIT
+/// takes about a second per sentence, too slow to run between keystrokes.
+const REWRITE_IDLE_MS: u64 = 1200;
 /// How often the per-poll timing summary is written while a field is active.
 const STATS_EVERY: Duration = Duration::from_secs(10);
 /// For apps whose change notices (WinEvents) proved reliable: the longest gap
@@ -300,8 +303,9 @@ fn watcher(app: AppHandle) {
         // updating while GECToR works. Results come back on the wake channel.
         let lint = {
             let wake_tx = wake_tx.clone();
-            LintWorker::spawn(
+            LintWorker::spawn_with_slow(
                 Duration::from_millis(LINT_DEBOUNCE_MS),
+                Duration::from_millis(REWRITE_IDLE_MS),
                 |job, cancel| {
                     proofread::check_timed(
                         &job.text,
@@ -311,6 +315,12 @@ fn watcher(app: AppHandle) {
                         cancel,
                     )
                 },
+                // Clarity rewrites (CoEdIT), only after typing pauses.
+                Some(Box::new(|job, issues, cancel| {
+                    crate::rewrites::suggest(&job.text, issues, cancel, &|s| {
+                        crate::coedit::rewrite(crate::rewrites::INSTRUCTION, s)
+                    })
+                })),
                 move |r| {
                     let _ = wake_tx.send(Wake::Lint(r));
                 },
@@ -343,6 +353,7 @@ fn watcher(app: AppHandle) {
         let mut last_chars: Vec<char> = Vec::new();
         let mut last_rules: Vec<String> = Vec::new();
         let mut last_sensitivity = String::new();
+        let mut last_rewrites = false;
         let mut issues: Vec<proofread::ProofIssue> = Vec::new();
         // Event-driven pacing: a UIA focus event wakes the loop instantly, so
         // we can sleep deeply when no editable field is focused. stable_polls
@@ -431,9 +442,12 @@ fn watcher(app: AppHandle) {
                     issues = r.issues;
                     issues.extend(learned_issues(&r.text));
                     stable_polls = 0;
-                    pending_log = Some((
-                        r.submitted,
-                        format!(
+                    let line = match r.rewrite_ms {
+                        Some(ms) => format!(
+                            "rewrites: {} clarity suggestions in {ms}ms",
+                            issues.iter().filter(|i| i.kind == super::inline_types::CLARITY_KIND).count()
+                        ),
+                        None => format!(
                             "lint: {} chars, {} issues, harper {}ms, gector {}ms, waited {}ms, ready {}ms",
                             last_chars.len(),
                             issues.len(),
@@ -442,7 +456,8 @@ fn watcher(app: AppHandle) {
                             r.waited_ms,
                             r.total_ms
                         ),
-                    ));
+                    };
+                    pending_log = Some((r.submitted, line));
                 }
             }
 
@@ -494,7 +509,7 @@ fn watcher(app: AppHandle) {
                 last_text.clear();
             }
 
-            let (enabled, vocabulary, disabled_rules, gector_sensitivity, ignore_apps) = {
+            let (enabled, vocabulary, disabled_rules, gector_sensitivity, ignore_apps, rewrites) = {
                 let state = app.state::<AppState>();
                 let cfg = match state.config.lock() {
                     Ok(c) => c,
@@ -506,12 +521,14 @@ fn watcher(app: AppHandle) {
                     cfg.proofread_disabled_rules.clone(),
                     cfg.gector_sensitivity.clone(),
                     cfg.proofread_ignore_apps.clone(),
+                    cfg.inline_rewrites,
                 )
             };
             // Rule toggles changed → force a re-lint of the unchanged text.
-            if disabled_rules != last_rules || gector_sensitivity != last_sensitivity {
+            if disabled_rules != last_rules || gector_sensitivity != last_sensitivity || rewrites != last_rewrites {
                 last_rules = disabled_rules.clone();
                 last_sensitivity = gector_sensitivity.clone();
+                last_rewrites = rewrites;
                 last_text.clear();
             }
             if !enabled {
@@ -640,6 +657,7 @@ fn watcher(app: AppHandle) {
                     &vocabulary,
                     &disabled_rules,
                     &gector_sensitivity,
+                    rewrites,
                     &ignore_apps,
                     &dismissed_words,
                     &mut last_text,
@@ -870,6 +888,7 @@ fn poll_once(
     vocabulary: &str,
     disabled_rules: &[String],
     gector_sensitivity: &str,
+    rewrites: bool,
     ignore_apps: &[String],
     dismissed_words: &HashSet<String>,
     last_text: &mut String,
@@ -1008,7 +1027,8 @@ fn poll_once(
             }
             rebase_issues(issues, last_chars, &new_chars);
             *last_chars = new_chars;
-            lint.submit(text.clone(), vocabulary, disabled_rules, gector_sensitivity);
+            let rewrites = rewrites && crate::models::registry::coedit_installed();
+            lint.submit(text.clone(), vocabulary, disabled_rules, gector_sensitivity, rewrites);
             *last_text = text;
         }
         let rects_start = Instant::now();
@@ -1106,7 +1126,7 @@ fn poll_once(
                     y: y as i32,
                     w: w as i32,
                     h: h as i32,
-                    spelling: issue.kind.contains("Spell"),
+                    category: super::inline_types::Category::of(&issue.kind),
                     message: issue.message.clone(),
                     suggestions: issue.suggestions.clone(),
                     start: issue.start,

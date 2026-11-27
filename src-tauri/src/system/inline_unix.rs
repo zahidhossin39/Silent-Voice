@@ -299,7 +299,7 @@ fn poll_once(
             y: y as i32,
             w: w as i32,
             h: h as i32,
-            spelling: issue.kind.contains("Spell"),
+            category: super::inline_types::Category::of(&issue.kind),
             message: issue.message.clone(),
             suggestions: issue.suggestions.clone(),
             start: issue.start,

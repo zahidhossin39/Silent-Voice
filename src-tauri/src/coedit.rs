@@ -128,7 +128,15 @@ pub fn prewarm() {
     }
 }
 
+/// Grammar-fix `text` (the dictation pass).
 pub fn correct(text: &str) -> String {
+    rewrite("Fix grammar", text)
+}
+
+/// Run one CoEdIT instruction ("Fix grammar", "Make the sentence clear", ...)
+/// on `text`. Returns `text` unchanged when the model is missing, fails, or
+/// produces something the guards below reject.
+pub fn rewrite(instruction: &str, text: &str) -> String {
     let text_trim = text.trim();
     if text_trim.is_empty() {
         return text.to_string();
@@ -141,7 +149,8 @@ pub fn correct(text: &str) -> String {
     }
 
     // Cache: identical prior input returns instantly, no model call.
-    if let Some(hit) = cache_get(text_trim) {
+    let key = format!("{instruction}\n{text_trim}");
+    if let Some(hit) = cache_get(&key) {
         return hit;
     }
 
@@ -163,7 +172,7 @@ pub fn correct(text: &str) -> String {
         *t = Some(Instant::now());
     }
 
-    let prompt = format!("Fix grammar: {}", text_trim);
+    let prompt = format!("{instruction}: {text_trim}");
     let encoding = match c.tokenizer.encode(prompt, true) {
         Ok(e) => e,
         Err(_) => return text.to_string(),
@@ -306,7 +315,7 @@ pub fn correct(text: &str) -> String {
     let in_digits: String = text_trim.chars().filter(|c| c.is_ascii_digit()).collect();
     let out_digits: String = corrected.chars().filter(|c| c.is_ascii_digit()).collect();
     if in_digits != out_digits {
-        cache_put(text_trim.to_string(), text.to_string());
+        cache_put(key.clone(), text.to_string());
         return text.to_string();
     }
 
@@ -322,12 +331,12 @@ pub fn correct(text: &str) -> String {
             .filter(|w| out_lower.contains(&w.to_lowercase()))
             .count();
         if (kept as f32) < 0.5 * in_words.len() as f32 {
-            cache_put(text_trim.to_string(), text.to_string());
+            cache_put(key.clone(), text.to_string());
             return text.to_string();
         }
     }
 
-    cache_put(text_trim.to_string(), corrected.clone());
+    cache_put(key, corrected.clone());
     corrected
 }
 

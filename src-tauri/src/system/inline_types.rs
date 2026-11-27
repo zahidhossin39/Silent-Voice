@@ -18,7 +18,7 @@ pub struct SquiggleInfo {
     pub y: i32,
     pub w: i32,
     pub h: i32,
-    pub spelling: bool,
+    pub category: Category,
     pub message: String,
     pub suggestions: Vec<String>,
     /// Char range + exact current text of the flagged span, so the fix can
@@ -26,6 +26,32 @@ pub struct SquiggleInfo {
     pub start: usize,
     pub end: usize,
     pub expected: String,
+}
+
+/// What kind of problem an underline marks. Drives its colour and the popup
+/// title: red spelling, blue grammar, purple clarity (a CoEdIT rewrite).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Category {
+    Spelling,
+    Grammar,
+    Clarity,
+}
+
+/// Issue kind the rewrite pass gives its suggestions (see `rewrites.rs`).
+pub const CLARITY_KIND: &str = "Clarity";
+
+impl Category {
+    /// From a `ProofIssue::kind` (Harper lint kinds, "Gector", "Learned", "Clarity").
+    pub fn of(kind: &str) -> Self {
+        if kind.contains("Spell") {
+            Category::Spelling
+        } else if kind == CLARITY_KIND {
+            Category::Clarity
+        } else {
+            Category::Grammar
+        }
+    }
 }
 
 /// Overlay → watcher: actions representing either fixing a word, dismissing,

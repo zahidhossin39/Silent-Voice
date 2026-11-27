@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { listenEvent } from "../../services/tauriBridge";
+import { CATEGORY_COLOR } from "./squiggleColors";
 
 // macOS underline renderer. Rust pushes the full list every poll and this just
 // draws it — no local state to drift out of sync with the text underneath.
@@ -13,7 +14,7 @@ type Squiggle = {
   y: number;
   w: number;
   h: number;
-  spelling: boolean;
+  category: "spelling" | "grammar" | "clarity";
   message: string;
   suggestions: string[];
   start: number;
@@ -21,10 +22,6 @@ type Squiggle = {
   expected: string;
 };
 
-// Same two colours the Windows renderer uses, so a word looks identical on
-// both platforms: red for spelling, blue for grammar and style.
-const SPELLING = "#ef4444";
-const GRAMMAR = "#3b82f6";
 
 const WAVE_PERIOD = 4;
 const WAVE_HEIGHT = 2;
@@ -88,7 +85,7 @@ export default function SquiggleOverlay() {
             pointerEvents: "none",
           }}
         >
-          <Wave width={s.w} color={s.spelling ? SPELLING : GRAMMAR} />
+          <Wave width={s.w} color={CATEGORY_COLOR[s.category]} />
         </div>
       ))}
     </div>

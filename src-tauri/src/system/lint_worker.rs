@@ -21,6 +21,8 @@ pub struct LintJob {
     pub vocabulary: String,
     pub disabled_rules: Vec<String>,
     pub gector_sensitivity: String,
+    /// Run the slow clarity-rewrite phase after the lint (once typing pauses).
+    pub rewrites: bool,
     pub submitted: Instant,
 }
 
@@ -34,7 +36,13 @@ pub struct LintResult {
     /// Submit → result ready.
     pub total_ms: u128,
     pub submitted: Instant,
+    /// Set on the second result of a job: the lint issues plus clarity
+    /// rewrites, and how long the rewrite phase took.
+    pub rewrite_ms: Option<u128>,
 }
+
+/// The slow phase: extra issues for a job, given the lint's issues.
+pub type Slow = Box<dyn Fn(&LintJob, &[ProofIssue], &dyn Fn() -> bool) -> Vec<ProofIssue> + Send>;
 
 pub struct LintWorker {
     tx: Sender<LintJob>,
@@ -44,7 +52,20 @@ pub struct LintWorker {
 impl LintWorker {
     /// `lint` does the work (cancellable through the closure it is given);
     /// `notify` receives every result that is still current when it finishes.
+    #[cfg(test)]
     pub fn spawn<L, N>(debounce: Duration, lint: L, notify: N) -> Self
+    where
+        L: Fn(&LintJob, &dyn Fn() -> bool) -> Option<(Vec<ProofIssue>, LintTiming)> + Send + 'static,
+        N: Fn(LintResult) + Send + 'static,
+    {
+        Self::spawn_with_slow(debounce, Duration::ZERO, lint, None, notify)
+    }
+
+    /// Like `spawn`, plus a slow phase (clarity rewrites) for jobs that ask
+    /// for it. It starts only after `idle` passes with no newer text, so it
+    /// never delays the normal underlines or runs while the user types, and
+    /// its result is sent as a second `LintResult` for the same job.
+    pub fn spawn_with_slow<L, N>(debounce: Duration, idle: Duration, lint: L, slow: Option<Slow>, notify: N) -> Self
     where
         L: Fn(&LintJob, &dyn Fn() -> bool) -> Option<(Vec<ProofIssue>, LintTiming)> + Send + 'static,
         N: Fn(LintResult) + Send + 'static,
@@ -52,43 +73,95 @@ impl LintWorker {
         let (tx, rx) = channel::<LintJob>();
         let latest = Arc::new(AtomicU64::new(0));
         let current = latest.clone();
-        std::thread::spawn(move || loop {
-            let Ok(mut job) = rx.recv() else { return };
-            // Trailing debounce: wait until no newer text arrives for `debounce`.
+        std::thread::spawn(move || {
+            // A job that arrived while waiting out the slow phase's idle time.
+            let mut next: Option<LintJob> = None;
             loop {
-                match rx.recv_timeout(debounce) {
-                    Ok(newer) => job = newer,
-                    Err(RecvTimeoutError::Timeout) => break,
-                    Err(RecvTimeoutError::Disconnected) => return,
+                let mut job = match next.take() {
+                    Some(j) => j,
+                    None => match rx.recv() {
+                        Ok(j) => j,
+                        Err(_) => return,
+                    },
+                };
+                // Trailing debounce: wait until no newer text arrives for `debounce`.
+                loop {
+                    match rx.recv_timeout(debounce) {
+                        Ok(newer) => job = newer,
+                        Err(RecvTimeoutError::Timeout) => break,
+                        Err(RecvTimeoutError::Disconnected) => return,
+                    }
                 }
-            }
-            let stale = || current.load(Ordering::SeqCst) != job.gen;
-            if stale() {
-                continue;
-            }
-            let started = Instant::now();
-            let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| lint(&job, &stale)));
-            match out {
-                Ok(Some((issues, timing))) if !stale() => notify(LintResult {
-                    gen: job.gen,
-                    text: std::mem::take(&mut job.text),
+                let gen = job.gen;
+                let stale = || current.load(Ordering::SeqCst) != gen;
+                if stale() {
+                    continue;
+                }
+                let started = Instant::now();
+                let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| lint(&job, &stale)));
+                let (issues, timing) = match out {
+                    Ok(Some(r)) if !stale() => r,
+                    Ok(_) => continue, // cancelled or superseded
+                    Err(p) => {
+                        crate::logging::log_error(
+                            "inline_check",
+                            &format!("lint panicked: {}", crate::logging::panic_msg(&*p)),
+                        );
+                        continue;
+                    }
+                };
+                let result = |issues: Vec<ProofIssue>, rewrite_ms: Option<u128>| LintResult {
+                    gen,
+                    text: job.text.clone(),
                     issues,
                     timing,
                     waited_ms: started.duration_since(job.submitted).as_millis(),
                     total_ms: job.submitted.elapsed().as_millis(),
                     submitted: job.submitted,
-                }),
-                Ok(_) => {} // cancelled or superseded
-                Err(p) => crate::logging::log_error(
-                    "inline_check",
-                    &format!("lint panicked: {}", crate::logging::panic_msg(&*p)),
-                ),
+                    rewrite_ms,
+                };
+                let Some(slow) = slow.as_ref().filter(|_| job.rewrites) else {
+                    notify(result(issues, None));
+                    continue;
+                };
+                notify(result(issues.clone(), None));
+                match rx.recv_timeout(idle) {
+                    Ok(newer) => {
+                        next = Some(newer);
+                        continue;
+                    }
+                    Err(RecvTimeoutError::Timeout) => {}
+                    Err(RecvTimeoutError::Disconnected) => return,
+                }
+                if stale() {
+                    continue;
+                }
+                let t = Instant::now();
+                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| slow(&job, &issues, &stale))) {
+                    Ok(extra) if !extra.is_empty() && !stale() => {
+                        let mut all = issues;
+                        all.extend(extra);
+                        notify(result(all, Some(t.elapsed().as_millis())));
+                    }
+                    Ok(_) => {}
+                    Err(p) => crate::logging::log_error(
+                        "inline_check",
+                        &format!("rewrite panicked: {}", crate::logging::panic_msg(&*p)),
+                    ),
+                }
             }
         });
         Self { tx, latest }
     }
 
-    pub fn submit(&self, text: String, vocabulary: &str, disabled_rules: &[String], gector_sensitivity: &str) {
+    pub fn submit(
+        &self,
+        text: String,
+        vocabulary: &str,
+        disabled_rules: &[String],
+        gector_sensitivity: &str,
+        rewrites: bool,
+    ) {
         let gen = self.latest.fetch_add(1, Ordering::SeqCst) + 1;
         let _ = self.tx.send(LintJob {
             gen,
@@ -96,6 +169,7 @@ impl LintWorker {
             vocabulary: vocabulary.to_string(),
             disabled_rules: disabled_rules.to_vec(),
             gector_sensitivity: gector_sensitivity.to_string(),
+            rewrites,
             submitted: Instant::now(),
         });
     }
@@ -272,7 +346,7 @@ mod tests {
             move |r| tx.send(r.text).unwrap(),
         );
         for t in ["a", "ab", "abc"] {
-            w.submit(t.into(), "", &[], "balanced");
+            w.submit(t.into(), "", &[], "balanced", false);
         }
         assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), "abc");
         assert_eq!(*ran.lock().unwrap(), vec!["abc".to_string()]);
@@ -296,10 +370,51 @@ mod tests {
             },
             move |r| tx.send(r.text).unwrap(),
         );
-        w.submit("slow".into(), "", &[], "balanced");
+        w.submit("slow".into(), "", &[], "balanced", false);
         started_rx.recv_timeout(Duration::from_secs(2)).unwrap();
-        w.submit("fast".into(), "", &[], "balanced");
+        w.submit("fast".into(), "", &[], "balanced", false);
         assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), "fast");
         assert!(rx.recv_timeout(Duration::from_millis(100)).is_err());
     }
+
+    fn slow_worker(idle_ms: u64) -> (LintWorker, std::sync::mpsc::Receiver<(String, usize, bool)>) {
+        let (tx, rx) = channel();
+        let w = LintWorker::spawn_with_slow(
+            Duration::from_millis(1),
+            Duration::from_millis(idle_ms),
+            |_, _| Some((vec![issue(0, 1)], LintTiming::default())),
+            Some(Box::new(|_, _, _| vec![issue(2, 3)])),
+            move |r| tx.send((r.text, r.issues.len(), r.rewrite_ms.is_some())).unwrap(),
+        );
+        (w, rx)
+    }
+
+    #[test]
+    fn the_slow_phase_sends_a_second_result_with_both_sets_of_issues() {
+        let (w, rx) = slow_worker(30);
+        w.submit("text".into(), "", &[], "balanced", true);
+        let t = Duration::from_secs(2);
+        assert_eq!(rx.recv_timeout(t).unwrap(), ("text".into(), 1, false));
+        assert_eq!(rx.recv_timeout(t).unwrap(), ("text".into(), 2, true));
+    }
+
+    #[test]
+    fn typing_during_the_idle_wait_skips_the_slow_phase() {
+        let (w, rx) = slow_worker(300);
+        w.submit("a".into(), "", &[], "balanced", true);
+        let t = Duration::from_secs(2);
+        assert_eq!(rx.recv_timeout(t).unwrap(), ("a".into(), 1, false));
+        w.submit("ab".into(), "", &[], "balanced", true);
+        assert_eq!(rx.recv_timeout(t).unwrap(), ("ab".into(), 1, false));
+        assert_eq!(rx.recv_timeout(t).unwrap(), ("ab".into(), 2, true));
+    }
+
+    #[test]
+    fn jobs_without_rewrites_get_one_result() {
+        let (w, rx) = slow_worker(10);
+        w.submit("x".into(), "", &[], "balanced", false);
+        assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), ("x".into(), 1, false));
+        assert!(rx.recv_timeout(Duration::from_millis(150)).is_err());
+    }
+
 }

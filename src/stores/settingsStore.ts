@@ -100,6 +100,7 @@ export const DEFAULT_SETTINGS: Settings = {
   input_sensitivity: 50,
   inline_proofread: INLINE_PROOFREAD_DEFAULT,
   coedit_enabled: false,
+  inline_rewrites: false,
   chunk_on_silence: true,
   proofread_disabled_rules: [],
   gector_sensitivity: "balanced",

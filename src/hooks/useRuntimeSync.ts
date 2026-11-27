@@ -88,6 +88,7 @@ export function useRuntimeSync() {
   const appendTrailingSpace = useSettingsStore((s) => s.settings.append_trailing_space);
   const dictationSound = useSettingsStore((s) => s.settings.dictation_sound);
   const coeditEnabled = useSettingsStore((s) => s.settings.coedit_enabled);
+  const inlineRewrites = useSettingsStore((s) => s.settings.inline_rewrites);
   const chunkOnSilence = useSettingsStore((s) => s.settings.chunk_on_silence);
   const saveAudio = useSettingsStore((s) => s.settings.save_audio);
   const audioClipLimit = useSettingsStore((s) => s.settings.audio_clip_limit);
@@ -167,6 +168,7 @@ export function useRuntimeSync() {
         toggleMode,
         inputSensitivity,
         inlineProofread,
+        inlineRewrites,
         highPerformance,
         performanceThreads,
         proofreadDisabledRules,
@@ -183,7 +185,7 @@ export function useRuntimeSync() {
       );
     }, 150);
     return () => clearTimeout(id);
-  }, [toggleMode, inputSensitivity, inlineProofread, highPerformance, performanceThreads, proofreadDisabledRules, gectorSensitivity, proofreadIgnoreApps, pillAutoHide, appendTrailingSpace, coeditEnabled, chunkOnSilence, saveAudio, audioClipLimit, modelUnloadMinutes, dictationSound]);
+  }, [toggleMode, inputSensitivity, inlineProofread, inlineRewrites, highPerformance, performanceThreads, proofreadDisabledRules, gectorSensitivity, proofreadIgnoreApps, pillAutoHide, appendTrailingSpace, coeditEnabled, chunkOnSilence, saveAudio, audioClipLimit, modelUnloadMinutes, dictationSound]);
 
   useEffect(() => {
     setAutostart(autoStart);
