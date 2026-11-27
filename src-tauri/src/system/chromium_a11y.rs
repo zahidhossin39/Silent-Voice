@@ -35,7 +35,10 @@ pub fn is_render_widget(hwnd: HWND) -> bool {
 /// how many widgets were pinged.
 pub fn wake(top: HWND) -> usize {
     unsafe extern "system" fn each(hwnd: HWND, lp: LPARAM) -> BOOL {
-        if is_render_widget(hwnd) {
+        // Visually hosted WebView2 (WinUI 3 apps such as WhatsApp) has no
+        // render widget, only a Chrome_WidgetWin_* window; Chromium answers
+        // the same probe there.
+        if is_render_widget(hwnd) || class_of(hwnd).starts_with("Chrome_WidgetWin") {
             // A hung app must not stall the watcher: give up after 100 ms.
             let _ = SendMessageTimeoutW(
                 hwnd,

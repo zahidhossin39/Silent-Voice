@@ -381,6 +381,7 @@ fn watcher(app: AppHandle) {
         let mut a11y_engaged = false;
         let mut last_fg = HWND::default();
         let mut fg_is_chromium = false;
+        let mut chromium_pids: std::collections::HashSet<u32> = std::collections::HashSet::new();
         let mut unreadable_since: Option<Instant> = None;
         // First real lint pays a cold-start (GECToR ONNX ~100MB + Harper dict).
         // Warm both once, off-thread, the moment proofreading engages so the
@@ -596,11 +597,20 @@ fn watcher(app: AppHandle) {
             if fg != last_fg {
                 last_fg = fg;
                 let woke = super::chromium_a11y::wake(fg);
-                fg_is_chromium = woke > 0;
-                unreadable_since = None;
+                let mut pid = 0u32;
+                GetWindowThreadProcessId(fg, Some(&mut pid));
+                // Remember the process, not the window: WhatsApp has several
+                // top-level windows and only some hold the render widgets, so
+                // a per-window answer switched the fallback below off.
                 if woke > 0 {
-                    crate::logging::log_info("inline_check", &format!("woke accessibility in {woke} Chromium widget(s)"));
+                    chromium_pids.insert(pid);
                 }
+                fg_is_chromium = chromium_pids.contains(&pid);
+                unreadable_since = None;
+                crate::logging::log_info(
+                    "inline_check",
+                    &format!("foreground changed: woke {woke} Chromium widget(s), chromium process: {fg_is_chromium}"),
+                );
             }
             // A paused (slow) app: draw nothing and don't touch it.
             let mut fg_pid = 0u32;

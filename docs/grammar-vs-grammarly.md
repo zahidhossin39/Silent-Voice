@@ -157,7 +157,13 @@ flag off was readable even before the wake (today's Chromium wakes on a UIA
 query), so the wake is a safety net for WebView2 apps. If a Chromium field
 still has no accessibility tree after 4 s, the old flag is turned on as a
 fallback (logged), and it is reset only if Silent Voice set it.
-WhatsApp without the flag is not re-verified yet.
+WhatsApp (checked 2026-11-28): it is now a WinUI 3 app whose WebView2 is
+visually hosted, so it has no render widget, only a `Chrome_WidgetWin_0`
+window. The wake now pings those too, but WhatsApp still exposes no tree
+from it. Before, the fallback never fired there, because "is this Chromium?"
+was judged per window by render widgets. It is now remembered per process
+and counts `Chrome_WidgetWin_*` windows. With that, the flag fallback turns
+on after 4 s and WhatsApp gets underlines (confirmed by hand).
 
 **Step 6 (2026-11-27).** A fix now changes only the characters that differ
 (`smallest_edit` in `system/fix_input.rs`: "teh"→"the" retypes 2 chars,
