@@ -219,9 +219,10 @@ is covered by unit tests and the live model tests
 **Step 9 (2026-11-28, Windows only).** The card shows the issue's
 explanation on up to two lines (wrapped, not cut at 40 chars). The footer
 has "Add word", "Dismiss" and, when 2 or more issues on screen have a fix,
-"Fix all N". Fix all takes the first suggestion of every spelling and
-grammar issue (`inline_types::fixable`, clarity rewrites left out: they
-should be read one at a time) and applies them from the end of the text
+"Fix all N". Fix all takes the first suggestion of every grammar issue
+(`inline_types::fixable`). Spelling is left out because its first
+suggestion is a guess ("paypal" -> "papal"), and clarity rewrites because
+they should be read one at a time and applies them from the end of the text
 backwards, so earlier offsets stay valid; any that no longer match are
 skipped and logged. **Alt+Shift+G** opens the card on the first issue in
 reading order, and pressing it again moves to the next one. While that

@@ -73,14 +73,15 @@ pub struct FixRequest {
     pub replacement: String,
 }
 
-/// What "Fix all" applies: the first suggestion of every spelling or grammar
-/// issue on screen, once per issue (a wrapped issue has several strips).
-/// Clarity rewrites are left out: they change meaning-bearing wording and
-/// should be read one at a time.
+/// What "Fix all" applies: the first suggestion of every grammar issue on
+/// screen, once per issue (a wrapped issue has several strips). Spelling is
+/// left out: its first suggestion is a guess ("paypal" -> "papal", "nam" ->
+/// "nag") that needs your eyes. Clarity rewrites are left out too: they
+/// change meaning-bearing wording and should be read one at a time.
 pub fn fixable(infos: &[SquiggleInfo]) -> Vec<FixRequest> {
     let mut out: Vec<FixRequest> = Vec::new();
     for s in infos {
-        if s.category == Category::Clarity || out.iter().any(|f| f.start == s.start && f.end == s.end) {
+        if s.category != Category::Grammar || out.iter().any(|f| f.start == s.start && f.end == s.end) {
             continue;
         }
         if let Some(r) = s.suggestions.first() {
@@ -187,11 +188,12 @@ mod tests {
     #[test]
     fn fix_all_takes_one_fix_per_issue_and_skips_clarity_and_unfixable() {
         let infos = vec![
-            strip(0, Category::Spelling, &["the", "tea"]),
-            strip(0, Category::Spelling, &["the", "tea"]), // same issue, second line
-            strip(10, Category::Grammar, &[]),              // nothing to apply
+            strip(0, Category::Grammar, &["the", "tea"]),
+            strip(0, Category::Grammar, &["the", "tea"]), // same issue, second line
+            strip(10, Category::Grammar, &[]),            // nothing to apply
             strip(20, Category::Clarity, &["shorter"]),
-            strip(30, Category::Grammar, &[""]),            // a removal is still a fix
+            strip(30, Category::Grammar, &[""]),          // a removal is still a fix
+            strip(40, Category::Spelling, &["papal", "PayPal"]), // a guess: needs eyes
         ];
         let got: Vec<(usize, String)> = fixable(&infos).into_iter().map(|f| (f.start, f.replacement)).collect();
         assert_eq!(got, vec![(0, "the".into()), (30, String::new())]);

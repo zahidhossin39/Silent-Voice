@@ -103,6 +103,36 @@ fn build_linter(vocabulary: &str, disabled_rules: &[String]) -> (Arc<MergedDicti
     (dict, linter)
 }
 
+/// Harper can flag one misspelled word twice ("nam": Spelling, plus
+/// Capitalization to "Nam"). Both got drawn and the blue one hid the red, so
+/// one word gets one issue: the Spelling one. But the twin's fix can be the
+/// right one ("paypal" -> "PayPal" while spelling offers "papal"), so a twin
+/// fix that is the same word in another case AND a real dictionary entry
+/// becomes the second suggestion. The dictionary check keeps sentence-start
+/// noise like "Recieve" out.
+fn merge_same_span_into_spelling(issues: &mut Vec<ProofIssue>, text: &str, dict: &dyn harper_core::spell::Dictionary) {
+    let spelled: Vec<usize> = (0..issues.len()).filter(|&i| issues[i].kind == "Spelling").collect();
+    for &s in &spelled {
+        let (start, end) = (issues[s].start, issues[s].end);
+        let word: String = text.chars().skip(start).take(end - start).collect();
+        let case_fixes: Vec<String> = issues
+            .iter()
+            .filter(|o| o.kind != "Spelling" && o.start == start && o.end == end)
+            .flat_map(|o| o.suggestions.iter().cloned())
+            .filter(|f| f != &word && f.to_lowercase() == word.to_lowercase() && dict.contains_exact_word_str(f))
+            .collect();
+        let sugg = &mut issues[s].suggestions;
+        for f in case_fixes {
+            if !sugg.contains(&f) {
+                sugg.insert(sugg.len().min(1), f);
+                sugg.truncate(3);
+            }
+        }
+    }
+    let spans: Vec<(usize, usize)> = spelled.iter().map(|&s| (issues[s].start, issues[s].end)).collect();
+    issues.retain(|i| i.kind == "Spelling" || !spans.contains(&(i.start, i.end)));
+}
+
 #[derive(Serialize, Clone)]
 pub struct ProofIssue {
     /// Char-index range into the checked text (exclusive end).
@@ -197,13 +227,8 @@ pub fn check_timed(
                 .collect(),
         })
         .collect();
+    merge_same_span_into_spelling(&mut issues, text, &*cached.dict);
     drop(cache_guard); // don't hold the linter lock through GECToR below
-    // Harper can flag one misspelled word twice ("nam": Spelling, and
-    // Capitalization to "Nam"). Both got drawn and the blue one hid the red.
-    // On an exact same span, spelling wins.
-    let spelled: Vec<(usize, usize)> =
-        issues.iter().filter(|i| i.kind == "Spelling").map(|i| (i.start, i.end)).collect();
-    issues.retain(|i| i.kind == "Spelling" || !spelled.contains(&(i.start, i.end)));
     timing.harper_ms = harper_start.elapsed().as_millis();
     // Scan text for consecutive duplicate words
     let chars: Vec<char> = text.chars().collect();
@@ -352,6 +377,71 @@ mod tests {
             .map(|i| i.kind)
             .collect();
         assert_eq!(on_nam, vec!["Spelling".to_string()]);
+    }
+
+    /// The dropped twin's case fix must survive: "paypal" used to offer only
+    /// papal/papa/pascal once the Capitalization twin ("PayPal") was dropped.
+    #[test]
+    fn a_dropped_case_fix_becomes_the_second_suggestion() {
+        let text = "send it by paypal or nyc mail";
+        let issues = check(text, "", &["Gector".to_string()], "medium");
+        let on = |w: &str| {
+            let start = text.find(w).unwrap();
+            issues.iter().filter(|i| i.start == start).map(|i| (i.kind.clone(), i.suggestions.clone())).collect::<Vec<_>>()
+        };
+        let paypal = on("paypal");
+        assert_eq!(paypal.len(), 1, "{paypal:?}");
+        assert_eq!(paypal[0].0, "Spelling");
+        assert_eq!(paypal[0].1.get(1).map(String::as_str), Some("PayPal"), "{paypal:?}");
+        assert!(paypal[0].1.len() <= 3);
+        assert!(on("nyc")[0].1.contains(&"NYC".to_string()), "{:?}", on("nyc"));
+    }
+
+    /// A sentence-start "Recieve" is not a dictionary word, so it must not
+    /// be offered as a fix for "recieve".
+    #[test]
+    fn a_capitalized_misspelling_is_not_offered() {
+        let issues = check("recieve it", "", &["Gector".to_string()], "medium");
+        let s = &issues.iter().find(|i| i.start == 0 && i.kind == "Spelling").unwrap().suggestions;
+        assert!(!s.contains(&"Recieve".to_string()), "{s:?}");
+        assert_eq!(s[0], "receive");
+    }
+
+    /// Blast-radius probe: raw Harper lints (before the spelling dedupe) on
+    /// words likely to get two lints on one span. Prints each pair the
+    /// dedupe drops, with both suggestion lists.
+    #[test]
+    #[ignore]
+    fn probe_same_span_pairs() {
+        let (dict, mut linter) = build_linter("", &[]);
+        let samples = [
+            "my nam is sam", "i use an iphone and youtube daily", "see you on monday in january",
+            "she speaks english and french", "teh cat", "recieve the paypal invoice from github",
+            "i live in london near the thames", "ive got a macbook and an ipad", "dont do it",
+            "its a nice day in paris", "my freind from nyc texted", "we use javascript and typescript",
+            "ok so wifi is down", "he said im fine", "the usa and uk", "visit ebay or linkedin",
+            "the cia and fbi", "mr smith and dr jones", "tuesday wedensday", "a ai model",
+        ];
+        let mut dropped = 0;
+        for text in samples {
+            let doc = Document::new_plain_english(text, &*dict);
+            let lints = linter.lint(&doc);
+            for s in lints.iter().filter(|l| format!("{:?}", l.lint_kind) == "Spelling") {
+                for o in lints.iter().filter(|l| l.span == s.span && format!("{:?}", l.lint_kind) != "Spelling") {
+                    dropped += 1;
+                    let w: String = text.chars().skip(s.span.start).take(s.span.end - s.span.start).collect();
+                    let sug = |l: &harper_core::linting::Lint| format!("{:?}", l.suggestions.iter().take(3).collect::<Vec<_>>());
+                    println!("{w:?}: KEEP Spelling {}  |  DROP {:?} {}", sug(s), o.lint_kind, sug(o));
+                }
+            }
+        }
+        println!("pairs dropped: {dropped}");
+        for text in samples {
+            for i in check(text, "", &["Gector".to_string()], "medium").into_iter().filter(|i| i.kind == "Spelling") {
+                let w: String = text.chars().skip(i.start).take(i.end - i.start).collect();
+                println!("AFTER {w:?} -> {:?}", i.suggestions);
+            }
+        }
     }
 
     /// Prints each issue's word, kind and category for the WhatsApp sample.
