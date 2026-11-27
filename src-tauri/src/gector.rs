@@ -198,6 +198,7 @@ fn is_agreement_blocked(word: &str) -> bool {
     word.chars().count() < 3 || BLOCK.contains(&word.to_lowercase().as_str())
 }
 
+#[cfg(test)]
 pub fn check(text: &str, sensitivity: &str) -> Vec<GectorEdit> {
     check_cancellable(text, sensitivity, &|| false).unwrap_or_default()
 }

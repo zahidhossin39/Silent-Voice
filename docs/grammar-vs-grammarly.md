@@ -115,6 +115,21 @@ Each step is small, can ship alone, and is checked in the dev app before the nex
 Later or optional: tone, more languages, rewrite bar, Mac/Linux parity for steps 1-3
 (`inline_unix.rs` has the same polling design).
 
+**Progress (2026-11-27).** Steps 0 and 1 are done, plus the issue-shifting half of
+step 2 (needed so step 1 does not blink). First numbers, Notepad, debug build:
+
+| What | Measured |
+|---|---|
+| Text read per poll | 7-11 ms (max 51 ms) |
+| Underline position reads per poll | 6-10 reads, 7-14 ms (max 64 ms) |
+| Harper per check | ~30 ms (380 ms cold) |
+| GECToR per changed sentence | ~210 ms |
+| Text change → underlines on screen | ~370 ms (100 ms of it is the debounce) |
+
+So each 60 ms poll spends 15-25 ms in COM calls to the target app even in
+Notepad: steps 3-4 are next in value. GECToR on one thread is the biggest
+single cost per check.
+
 **Expected gain.** Steps 1-4 remove most of the per-tick work: about 2,000 COM
 calls/s go to almost none when idle, and the lint stops blocking the drawing.
 That is where "much faster" comes from. Step 0 will give the real before/after
