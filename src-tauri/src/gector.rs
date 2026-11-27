@@ -199,6 +199,13 @@ fn is_agreement_blocked(word: &str) -> bool {
 }
 
 pub fn check(text: &str, sensitivity: &str) -> Vec<GectorEdit> {
+    check_cancellable(text, sensitivity, &|| false).unwrap_or_default()
+}
+
+/// Like `check`, but asks `cancel` before each uncached sentence and returns
+/// None as soon as it says yes: a newer keystroke made this text stale, so the
+/// rest of the model passes would be wasted work.
+pub fn check_cancellable(text: &str, sensitivity: &str, cancel: &dyn Fn() -> bool) -> Option<Vec<GectorEdit>> {
     let (label_thresh, gate_thresh) = match sensitivity {
         "relaxed" => (0.60, 0.60),
         "aggressive" => (0.30, 0.40),
@@ -209,7 +216,7 @@ pub fn check(text: &str, sensitivity: &str) -> Vec<GectorEdit> {
     let gector = {
         let mut slot = match GECTOR.lock() {
             Ok(s) => s,
-            Err(_) => return edits,
+            Err(_) => return Some(edits),
         };
         if slot.is_none() {
             *slot = init_gector().map(Arc::new);
@@ -218,7 +225,7 @@ pub fn check(text: &str, sensitivity: &str) -> Vec<GectorEdit> {
     };
 
     let Some(g) = gector else {
-        return edits;
+        return Some(edits);
     };
     if let Ok(mut t) = LAST_USED.lock() {
         *t = Some(Instant::now());
@@ -268,6 +275,9 @@ pub fn check(text: &str, sensitivity: &str) -> Vec<GectorEdit> {
             }
         }
 
+        if cancel() {
+            return None;
+        }
         let encoded_text = format!("$START {}", sentence_text);
 
         let encoding = match g.tokenizer.encode(encoded_text.clone(), true) {
@@ -621,7 +631,7 @@ pub fn check(text: &str, sensitivity: &str) -> Vec<GectorEdit> {
             edits.push(edit);
         }
     }
-    edits
+    Some(edits)
 }
 
 #[cfg(test)]

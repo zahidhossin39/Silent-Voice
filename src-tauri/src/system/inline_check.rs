@@ -17,7 +17,8 @@ use enigo::{Direction::Release, Enigo, Key, Keyboard, Settings as EnigoSettings}
 use std::collections::HashSet;
 use std::sync::mpsc::{channel, Sender};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+use super::lint_worker::{rebase_issues, LintResult, LintWorker};
 use tauri::{AppHandle, Emitter, Manager};
 use windows::core::{implement, Interface};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, RECT};
@@ -58,6 +59,38 @@ const STABLE_AFTER_POLLS: u32 = 6;
 // (FocusHandler → Wake::Uia) wakes the loop the instant focus lands on a
 // real field, so this long timeout is just a safety-net heartbeat.
 const DEEP_IDLE_MS: u64 = 3000;
+/// Wait this long after the last text change before linting, so a burst of
+/// keystrokes costs one lint instead of one per poll.
+const LINT_DEBOUNCE_MS: u64 = 100;
+/// How often the per-poll timing summary is written while a field is active.
+const STATS_EVERY: Duration = Duration::from_secs(10);
+
+/// Per-poll cost of talking to the target app, summed over STATS_EVERY.
+#[derive(Default)]
+struct PollStats {
+    polls: u32,
+    read_us: u128,
+    read_max_us: u128,
+    rects_us: u128,
+    rects_max_us: u128,
+    rect_reads: u32,
+}
+
+impl PollStats {
+    fn summary(&self, secs: u64) -> String {
+        let n = self.polls.max(1) as u128;
+        format!(
+            "timing: {} polls in {}s; text read avg {:.1}ms max {:.1}ms; rect reads {:.1}/poll, avg {:.1}ms max {:.1}ms",
+            self.polls,
+            secs,
+            (self.read_us / n) as f64 / 1000.0,
+            self.read_max_us as f64 / 1000.0,
+            self.rect_reads as f64 / n as f64,
+            (self.rects_us / n) as f64 / 1000.0,
+            self.rects_max_us as f64 / 1000.0,
+        )
+    }
+}
 
 // Watcher inbox: overlay actions (fix/dismiss/add-vocab) plus UIA focus
 // events, unified onto one channel so the watcher blocks on a single inbox
@@ -65,6 +98,7 @@ const DEEP_IDLE_MS: u64 = 3000;
 enum Wake {
     Action(OverlayAction),
     Uia,
+    Lint(LintResult),
 }
 
 pub fn start(app: AppHandle) {
@@ -114,6 +148,30 @@ fn watcher(app: AppHandle) {
             });
         }
         let my_pid = GetCurrentProcessId();
+        // Lints run here, off the watcher thread, so underline positions keep
+        // updating while GECToR works. Results come back on the wake channel.
+        let lint = {
+            let wake_tx = wake_tx.clone();
+            LintWorker::spawn(
+                Duration::from_millis(LINT_DEBOUNCE_MS),
+                |job, cancel| {
+                    proofread::check_timed(
+                        &job.text,
+                        &job.vocabulary,
+                        &job.disabled_rules,
+                        &job.gector_sensitivity,
+                        cancel,
+                    )
+                },
+                move |r| {
+                    let _ = wake_tx.send(Wake::Lint(r));
+                },
+            )
+        };
+        let mut stats = PollStats::default();
+        let mut stats_since = Instant::now();
+        // A lint result waiting to be timed onto the screen: (text changed at, log line).
+        let mut pending_log: Option<(Instant, String)> = None;
 
         let mut dismissed_words = HashSet::<String>::new();
         let mut last_text = String::new();
@@ -163,11 +221,13 @@ fn watcher(app: AppHandle) {
 
             let mut actions = Vec::new();
             let mut woke_on_event = false;
+            let mut lint_results = Vec::new();
             match wake_rx.recv_timeout(timeout) {
                 Ok(msg) => {
                     let mut take = |m| match m {
                         Wake::Action(a) => actions.push(a),
                         Wake::Uia => woke_on_event = true,
+                        Wake::Lint(r) => lint_results.push(r),
                     };
                     take(msg);
                     while let Ok(m) = wake_rx.try_recv() {
@@ -184,6 +244,27 @@ fn watcher(app: AppHandle) {
             // A focus event means the target likely changed — poll fast again.
             if woke_on_event {
                 stable_polls = 0;
+            }
+            // A lint result replaces the (rebased) issues only if it is for the
+            // text we are looking at now; older ones were superseded.
+            for r in lint_results {
+                if lint.is_current(r.gen) && r.text == last_text {
+                    issues = r.issues;
+                    issues.extend(learned_issues(&r.text));
+                    stable_polls = 0;
+                    pending_log = Some((
+                        r.submitted,
+                        format!(
+                            "lint: {} chars, {} issues, harper {}ms, gector {}ms, waited {}ms, ready {}ms",
+                            last_chars.len(),
+                            issues.len(),
+                            r.timing.harper_ms,
+                            r.timing.gector_ms,
+                            r.waited_ms,
+                            r.total_ms
+                        ),
+                    ));
+                }
             }
 
             // Process any incoming overlay actions.
@@ -227,9 +308,11 @@ fn watcher(app: AppHandle) {
             if LEARN_DIRTY.swap(false, std::sync::atomic::Ordering::Relaxed) {
                 check_needed = true;
             }
+            // Force a re-lint of the unchanged text. The old issues stay drawn
+            // until the result lands (dismissed words are filtered at draw time),
+            // so a dismiss or fix doesn't blink every other underline.
             if check_needed {
                 last_text.clear();
-                issues.clear();
             }
 
             let (enabled, vocabulary, disabled_rules, gector_sensitivity, ignore_apps) = {
@@ -259,6 +342,7 @@ fn watcher(app: AppHandle) {
                     last_text.clear();
                     issues.clear();
                 }
+                lint.cancel();
                 if a11y_engaged {
                     let _ = automation.RemoveFocusChangedEventHandler(&handler);
                     reset_screen_reader();
@@ -305,6 +389,8 @@ fn watcher(app: AppHandle) {
                     &overlay_tx,
                     was_active,
                     scroll_settle > 0,
+                    &lint,
+                    &mut stats,
                 )
             })) {
                 Ok(r) => r,
@@ -340,6 +426,13 @@ fn watcher(app: AppHandle) {
                 0
             };
             last_field_focused = field_focused;
+            if stats_since.elapsed() >= STATS_EVERY {
+                if stats.polls > 0 {
+                    crate::logging::log_info("inline_check", &stats.summary(stats_since.elapsed().as_secs()));
+                }
+                stats = PollStats::default();
+                stats_since = Instant::now();
+            }
             
             let active = !squiggles.is_empty();
             if reason != last_reason {
@@ -402,6 +495,12 @@ fn watcher(app: AppHandle) {
                 continue;
             }
 
+            if let Some((changed_at, line)) = pending_log.take() {
+                crate::logging::log_info(
+                    "inline_check",
+                    &format!("{line}, on screen {}ms after the change", changed_at.elapsed().as_millis()),
+                );
+            }
             if active {
                 lost_polls = 0;
                 last_squiggles = squiggles.clone();
@@ -467,7 +566,10 @@ fn poll_once(
     overlay_tx: &std::sync::mpsc::Sender<Vec<SquiggleInfo>>,
     was_active: bool,
     suppress_lint: bool,
+    lint: &LintWorker,
+    stats: &mut PollStats,
 ) -> (Vec<SquiggleInfo>, &'static str) {
+    let poll_start = Instant::now();
     unsafe {
         // Never squiggle our own dashboard (its WebView2 child has a different
         // pid, so check the foreground WINDOW's owner, not the element's).
@@ -557,6 +659,7 @@ fn poll_once(
             last_text.clear();
             last_chars.clear();
             issues.clear();
+            lint.cancel();
             return (Vec::new(), "empty text");
         }
         // Re-lint only when the text actually changed; rects refresh every poll.
@@ -567,21 +670,19 @@ fn poll_once(
         if text != *last_text && suppress_lint {
             return (Vec::new(), "scrolling");
         }
+        let read_us = poll_start.elapsed().as_micros();
         if text != *last_text {
-            // Clearing on every keystroke made the underlines blink: the
-            // overlay hid every strip, then redrew it once the re-lint
-            // finished. apply() already diffs the new list against what is
-            // drawn, so only an edit big enough to move the old positions
-            // visibly wrong — a paste, a select-all delete — needs the wipe.
-            let big_edit = text.chars().count().abs_diff(last_chars.len()) > 8;
-            if was_active && big_edit {
-                let _ = overlay_tx.send(Vec::new());
-            }
-            *issues = proofread::check(&text, vocabulary, disabled_rules, gector_sensitivity);
-            issues.extend(learned_issues(&text));
-            *last_chars = text.chars().collect();
+            // Don't wait for the lint: shift the current issues through the
+            // edit so the ones before and after it stay drawn, and lint in the
+            // background. The result replaces this list when it lands.
+            let new_chars: Vec<char> = text.chars().collect();
+            rebase_issues(issues, last_chars, &new_chars);
+            *last_chars = new_chars;
+            lint.submit(text.clone(), vocabulary, disabled_rules, gector_sensitivity);
             *last_text = text;
         }
+        let rects_start = Instant::now();
+        let mut rect_reads = 0u32;
         let chars: &Vec<char> = last_chars;
         let mut squiggles = Vec::new();
         // Anchor: the first issue that yields a rect, remembered with that rect.
@@ -604,6 +705,7 @@ fn poll_once(
             if dismissed_words.contains(&expected.to_lowercase()) {
                 continue;
             }
+            rect_reads += 1;
             if let Some(rects) = issue_rects(&doc, chars, issue) {
                 if anchor.is_none() {
                     if let Some(r) = rects.first() {
@@ -657,6 +759,16 @@ fn poll_once(
         }
         // Did the view move while we were reading? If so this frame is a
         // mix of scroll positions — throw it away rather than draw it wrong.
+        if anchor.is_some() {
+            rect_reads += 1;
+        }
+        let rects_us = rects_start.elapsed().as_micros();
+        stats.polls += 1;
+        stats.read_us += read_us;
+        stats.read_max_us = stats.read_max_us.max(read_us);
+        stats.rects_us += rects_us;
+        stats.rects_max_us = stats.rects_max_us.max(rects_us);
+        stats.rect_reads += rect_reads;
         if let Some((idx, ax, ay)) = anchor {
             let still = issues
                 .get(idx)

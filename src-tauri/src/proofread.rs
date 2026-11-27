@@ -120,9 +120,32 @@ pub struct ProofIssue {
 /// as correctly spelled. `disabled_rules` holds Harper rule ids the user
 /// turned off in Settings (unknown ids are ignored by Harper).
 pub fn check(text: &str, vocabulary: &str, disabled_rules: &[String], gector_sensitivity: &str) -> Vec<ProofIssue> {
+    check_timed(text, vocabulary, disabled_rules, gector_sensitivity, &|| false)
+        .map(|(issues, _)| issues)
+        .unwrap_or_default()
+}
+
+/// Where a lint spent its time, for the inline checker's timing log.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct LintTiming {
+    pub harper_ms: u128,
+    pub gector_ms: u128,
+}
+
+/// `check` plus timings, cancellable between GECToR sentences. None means
+/// `cancel` said the text went stale before the lint finished.
+pub fn check_timed(
+    text: &str,
+    vocabulary: &str,
+    disabled_rules: &[String],
+    gector_sensitivity: &str,
+    cancel: &dyn Fn() -> bool,
+) -> Option<(Vec<ProofIssue>, LintTiming)> {
+    let mut timing = LintTiming::default();
     if looks_like_code(text) {
-        return Vec::new();
+        return Some((Vec::new(), timing));
     }
+    let harper_start = std::time::Instant::now();
 
     let custom_lower: std::collections::HashSet<String> = vocabulary
         .split([',', '\n'])
@@ -175,6 +198,7 @@ pub fn check(text: &str, vocabulary: &str, disabled_rules: &[String], gector_sen
         })
         .collect();
     drop(cache_guard); // don't hold the linter lock through GECToR below
+    timing.harper_ms = harper_start.elapsed().as_millis();
     // Scan text for consecutive duplicate words
     let chars: Vec<char> = text.chars().collect();
     struct Word {
@@ -240,7 +264,9 @@ pub fn check(text: &str, vocabulary: &str, disabled_rules: &[String], gector_sen
 
     // --- GECToR Integration ---
     if !disabled_rules.iter().any(|r| r == "Gector") {
-        let gector_edits = crate::gector::check(text, gector_sensitivity);
+        let gector_start = std::time::Instant::now();
+        let gector_edits = crate::gector::check_cancellable(text, gector_sensitivity, cancel)?;
+        timing.gector_ms = gector_start.elapsed().as_millis();
         for edit in gector_edits {
             let mut start = edit.start;
             let end = edit.end;
@@ -302,7 +328,7 @@ pub fn check(text: &str, vocabulary: &str, disabled_rules: &[String], gector_sen
     }
 
     issues.sort_by_key(|i| i.start);
-    issues
+    Some((issues, timing))
 }
 
 #[cfg(test)]
