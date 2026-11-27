@@ -1,0 +1,225 @@
+{
+  "_about": "Inline proofreading rules. First matching rule wins. 'match' is a lowercase substring of the app's process/app name. 'action' is 'ignore' (never check) or 'check' (always check, overriding a later ignore). A user copy at %APPDATA%\\SilentVoice\\inline-rules.json (same format) is read first, so it overrides these.",
+  "rules": [
+    {
+      "match": "code",
+      "action": "ignore",
+      "note": "VS Code, VSCodium, Code - Insiders"
+    },
+    {
+      "match": "cursor",
+      "action": "ignore",
+      "note": "Editors and IDEs"
+    },
+    {
+      "match": "antigravity",
+      "action": "ignore",
+      "note": "Editors and IDEs"
+    },
+    {
+      "match": "windsurf",
+      "action": "ignore",
+      "note": "Editors and IDEs"
+    },
+    {
+      "match": "zed",
+      "action": "ignore",
+      "note": "Editors and IDEs"
+    },
+    {
+      "match": "devenv",
+      "action": "ignore",
+      "note": "Visual Studio"
+    },
+    {
+      "match": "rider",
+      "action": "ignore",
+      "note": "Editors and IDEs"
+    },
+    {
+      "match": "idea",
+      "action": "ignore",
+      "note": "IntelliJ IDEA"
+    },
+    {
+      "match": "pycharm",
+      "action": "ignore",
+      "note": "Editors and IDEs"
+    },
+    {
+      "match": "webstorm",
+      "action": "ignore",
+      "note": "Editors and IDEs"
+    },
+    {
+      "match": "phpstorm",
+      "action": "ignore",
+      "note": "Editors and IDEs"
+    },
+    {
+      "match": "rubymine",
+      "action": "ignore",
+      "note": "Editors and IDEs"
+    },
+    {
+      "match": "clion",
+      "action": "ignore",
+      "note": "Editors and IDEs"
+    },
+    {
+      "match": "goland",
+      "action": "ignore",
+      "note": "Editors and IDEs"
+    },
+    {
+      "match": "datagrip",
+      "action": "ignore",
+      "note": "Editors and IDEs"
+    },
+    {
+      "match": "androidstudio",
+      "action": "ignore",
+      "note": "Editors and IDEs"
+    },
+    {
+      "match": "studio64",
+      "action": "ignore",
+      "note": "Android Studio launcher"
+    },
+    {
+      "match": "xcode",
+      "action": "ignore",
+      "note": "Editors and IDEs"
+    },
+    {
+      "match": "sublime_text",
+      "action": "ignore",
+      "note": "Editors and IDEs"
+    },
+    {
+      "match": "notepad++",
+      "action": "ignore",
+      "note": "Editors and IDEs"
+    },
+    {
+      "match": "geany",
+      "action": "ignore",
+      "note": "Editors and IDEs"
+    },
+    {
+      "match": "eclipse",
+      "action": "ignore",
+      "note": "Editors and IDEs"
+    },
+    {
+      "match": "netbeans",
+      "action": "ignore",
+      "note": "Editors and IDEs"
+    },
+    {
+      "match": "neovim",
+      "action": "ignore",
+      "note": "Editors and IDEs"
+    },
+    {
+      "match": "nvim",
+      "action": "ignore",
+      "note": "Editors and IDEs"
+    },
+    {
+      "match": "gvim",
+      "action": "ignore",
+      "note": "Editors and IDEs"
+    },
+    {
+      "match": "emacs",
+      "action": "ignore",
+      "note": "Editors and IDEs"
+    },
+    {
+      "match": "windowsterminal",
+      "action": "ignore",
+      "note": "Terminals — squiggling scrollback is noise"
+    },
+    {
+      "match": "conhost",
+      "action": "ignore",
+      "note": "Terminals — squiggling scrollback is noise"
+    },
+    {
+      "match": "cmd.exe",
+      "action": "ignore",
+      "note": "Terminals — squiggling scrollback is noise"
+    },
+    {
+      "match": "powershell",
+      "action": "ignore",
+      "note": "Terminals — squiggling scrollback is noise"
+    },
+    {
+      "match": "pwsh",
+      "action": "ignore",
+      "note": "Terminals — squiggling scrollback is noise"
+    },
+    {
+      "match": "alacritty",
+      "action": "ignore",
+      "note": "Terminals — squiggling scrollback is noise"
+    },
+    {
+      "match": "wezterm",
+      "action": "ignore",
+      "note": "Terminals — squiggling scrollback is noise"
+    },
+    {
+      "match": "kitty",
+      "action": "ignore",
+      "note": "Terminals — squiggling scrollback is noise"
+    },
+    {
+      "match": "gnome-terminal",
+      "action": "ignore",
+      "note": "Terminals — squiggling scrollback is noise"
+    },
+    {
+      "match": "konsole",
+      "action": "ignore",
+      "note": "Terminals — squiggling scrollback is noise"
+    },
+    {
+      "match": "iterm",
+      "action": "ignore",
+      "note": "Terminals — squiggling scrollback is noise"
+    },
+    {
+      "match": "terminal",
+      "action": "ignore",
+      "note": "Terminals — squiggling scrollback is noise"
+    },
+    {
+      "match": "keepass",
+      "action": "ignore",
+      "note": "Password managers are none of our business"
+    },
+    {
+      "match": "1password",
+      "action": "ignore",
+      "note": "Password managers are none of our business"
+    },
+    {
+      "match": "bitwarden",
+      "action": "ignore",
+      "note": "Password managers are none of our business"
+    },
+    {
+      "match": "dashlane",
+      "action": "ignore",
+      "note": "Password managers are none of our business"
+    },
+    {
+      "match": "lastpass",
+      "action": "ignore",
+      "note": "Password managers are none of our business"
+    }
+  ]
+}

@@ -36,77 +36,99 @@ pub enum OverlayAction {
     AddToVocab { word: String },
 }
 
-/// Apps where proofreading English prose is always wrong: code editors and
-/// IDEs, terminals, and password managers.
+/// Which apps the inline checker skips. Code editors, IDEs, terminals and
+/// password managers by default: code is not prose (every identifier looks
+/// misspelled, and a "fix" would corrupt source), and password managers are
+/// none of our business.
 ///
-/// Code is not prose. `console.log(calculateTotal(20,10))` gets flagged for a
-/// missing "the", and every identifier looks like a spelling mistake — the
-/// underlines are pure noise in an editor, and a "fix" applied there would
-/// corrupt working source.
-///
-/// Matched as lowercase substrings against the process/app name, so one entry
-/// covers `Code.exe`, `code`, and `Visual Studio Code` across platforms.
-/// Entries must be distinctive enough not to catch unrelated apps — which is
-/// why this says "sublime_text" and "studio64" rather than "text" or "studio".
-pub const IGNORE_APP_SUBSTRINGS: &[&str] = &[
-    // Editors and IDEs
-    "code",          // VS Code, VSCodium, Code - Insiders
-    "cursor",
-    "antigravity",
-    "windsurf",
-    "zed",
-    "devenv",        // Visual Studio
-    "rider",
-    "idea",          // IntelliJ IDEA
-    "pycharm",
-    "webstorm",
-    "phpstorm",
-    "rubymine",
-    "clion",
-    "goland",
-    "datagrip",
-    "androidstudio",
-    "studio64",      // Android Studio launcher
-    "xcode",
-    "sublime_text",
-    "notepad++",
-    "geany",
-    "eclipse",
-    "netbeans",
-    "neovim",
-    "nvim",
-    "gvim",
-    "emacs",
-    // Terminals — squiggling scrollback is noise
-    "windowsterminal",
-    "conhost",
-    "cmd.exe",
-    "powershell",
-    "pwsh",
-    "alacritty",
-    "wezterm",
-    "kitty",
-    "gnome-terminal",
-    "konsole",
-    "iterm",
-    "terminal",
-    // Password managers are none of our business
-    "keepass",
-    "1password",
-    "bitwarden",
-    "dashlane",
-    "lastpass",
-];
+/// The rules are data (`inline_rules.json`, compiled in) so they can change
+/// without touching code, and a user copy at
+/// `<config dir>/SilentVoice/inline-rules.json` is read first, so it can add
+/// apps or force-check one the defaults skip. First matching rule wins.
+/// `match` is a lowercase substring of the process/app name, so one entry
+/// covers `Code.exe`, `code` and `Visual Studio Code` across platforms.
+/// Entries must be distinctive ("sublime_text", not "text").
+#[derive(serde::Deserialize, Clone, Debug, PartialEq)]
+pub struct AppRule {
+    #[serde(rename = "match")]
+    pub pattern: String,
+    pub action: RuleAction,
+}
+
+#[derive(serde::Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum RuleAction {
+    Ignore,
+    Check,
+}
+
+#[derive(serde::Deserialize)]
+struct RuleFile {
+    rules: Vec<AppRule>,
+}
+
+const DEFAULT_RULES: &str = include_str!("inline_rules.json");
+
+fn parse_rules(json: &str) -> Result<Vec<AppRule>, String> {
+    let mut rules = serde_json::from_str::<RuleFile>(json).map_err(|e| e.to_string())?.rules;
+    for r in &mut rules {
+        r.pattern = r.pattern.to_lowercase();
+    }
+    Ok(rules)
+}
+
+fn rules() -> &'static [AppRule] {
+    static RULES: std::sync::OnceLock<Vec<AppRule>> = std::sync::OnceLock::new();
+    RULES.get_or_init(|| {
+        let mut all = Vec::new();
+        if let Some(path) = dirs::config_dir().map(|d| d.join("SilentVoice").join("inline-rules.json")) {
+            if let Ok(json) = std::fs::read_to_string(&path) {
+                match parse_rules(&json) {
+                    Ok(user) => {
+                        crate::logging::log_info("inline_check", &format!("loaded {} user rules from {}", user.len(), path.display()));
+                        all.extend(user);
+                    }
+                    // A broken user file must not break checking: log, use defaults.
+                    Err(e) => crate::logging::log_error("inline_check", &format!("ignoring {}: {e}", path.display())),
+                }
+            }
+        }
+        all.extend(parse_rules(DEFAULT_RULES).expect("built-in inline_rules.json is valid"));
+        all
+    })
+}
+
+fn decide(rules: &[AppRule], name: &str) -> bool {
+    let lower = name.to_lowercase();
+    rules
+        .iter()
+        .find(|r| lower.contains(&r.pattern))
+        .is_some_and(|r| r.action == RuleAction::Ignore)
+}
 
 /// True when the focused app is one we never proofread.
 pub fn is_ignored_app(name: &str) -> bool {
-    let lower = name.to_lowercase();
-    IGNORE_APP_SUBSTRINGS.iter().any(|a| lower.contains(a))
+    decide(rules(), name)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::is_ignored_app;
+    use super::*;
+
+    #[test]
+    fn a_user_rule_overrides_a_built_in_ignore() {
+        let mut all = parse_rules(r#"{"rules":[{"match":"Notepad++","action":"check"},{"match":"obsidian","action":"ignore"}]}"#).unwrap();
+        all.extend(parse_rules(DEFAULT_RULES).unwrap());
+        assert!(!decide(&all, "notepad++.exe"), "user 'check' beats the default ignore");
+        assert!(decide(&all, "Obsidian.exe"), "user can add an app");
+        assert!(decide(&all, "Code.exe"), "other defaults still apply");
+    }
+
+    #[test]
+    fn a_broken_rule_file_is_an_error_not_a_panic() {
+        assert!(parse_rules("{not json").is_err());
+        assert!(parse_rules(r#"{"rules":[{"match":"x","action":"maybe"}]}"#).is_err());
+    }
 
     #[test]
     fn ignores_editors_and_terminals_across_platforms() {

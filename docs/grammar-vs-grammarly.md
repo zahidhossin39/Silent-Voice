@@ -28,7 +28,7 @@ from measurements. Step 0 adds the measurements.
 | Underline positions | Re-read for **every issue on every poll**: about 6 cross-process COM calls each (`range_for` `:802`, `issue_rects` `:849`) | Viewport only, cached, redraws only the tail after the edit, cancellable |
 | Browser text | Turns on the system-wide screen-reader flag (`:79`, `:271`), so every Chromium app builds an accessibility tree | Wakes accessibility in one Chrome window only (WM_GETOBJECT "honeypot") |
 | Slow apps | No limit on a hung UIA call | UIA timeout circuit breaker per app |
-| Overlay | One layered window per underline strip, up to 64 (`inline_types.rs:7`); hover by polling the cursor every 30 ms (`squiggle.rs:851`) | One click-through window; raw-mouse hit test throttled to 50 ms |
+| Overlay | One click-through layered window for all strips (this report first said up to 64; that was wrong); hover by polling the cursor every 30 ms (`squiggle.rs`) | One click-through window; raw-mouse hit test throttled to 50 ms |
 | Applying a fix | Select, wait 40 ms, type **one char at a time with 8 ms gaps** (`:727-743`) | Smallest diff, selection retried and confirmed, one atomic `SendInput`, clipboard for > 40 chars |
 | Per-app quirks | A hard-coded ignore list (`inline_types.rs:51`) | 580-rule JSON rulebook, 45-check focus validator |
 | Suggestion types | Spelling, grammar, repetition, filler, GECToR context fixes | Plus clarity, conciseness, tone, full-sentence rewrites, categories |
@@ -171,6 +171,23 @@ a 46-char paste and a deletion in a fresh Edge textarea; it passed in 4 of 4
 runs once Edge's sign-in popup was avoided. Win32 EDIT, WinForms RichTextBox
 and WPF TextBox expose no TextPattern, so the inline checker can't see them
 at all. That gap existed before this step.
+
+**Step 7 (2026-11-27).** The overlay was already one window (item 2.7 above
+was wrong), so this step is the other two parts. UIA calls are capped at
+1.5 s (`IUIAutomation2` connection and transaction timeouts, via
+`CUIAutomation8`); Windows' default lets one hung app stall the watcher for
+20 s. A circuit breaker (`SlowApps` in `inline_check.rs`) pauses checking in
+an app whose full polls take over 500 ms three times in a row: 30 s, doubling
+up to 5 min. The ignore list moved to `system/inline_rules.json` (compiled
+in), and a user copy at `%APPDATA%\SilentVoice\inline-rules.json` is read
+first, so it can add apps or force-check one the defaults skip
+(`"action": "check"`). Notepad typing test after the change: checking works,
+no false pauses.
+
+Open: one lint in that test waited 8.4 s before starting (normally ~0.1 s),
+and the lint for the text typed just before it never showed up in the log.
+Nothing in step 7 touches the lint worker. Needs a look (maybe a GECToR run
+that can't be cancelled mid-sentence while the CPU is busy).
 
 **Expected gain.** Steps 1-4 remove most of the per-tick work: about 2,000 COM
 calls/s go to almost none when idle, and the lint stops blocking the drawing.

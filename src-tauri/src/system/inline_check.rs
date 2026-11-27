@@ -33,7 +33,7 @@ use windows::Win32::System::Threading::{
     PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationTextPattern,
+    CUIAutomation, CUIAutomation8, IUIAutomation, IUIAutomation2, IUIAutomationElement, IUIAutomationTextPattern,
     IUIAutomationTextRange, IUIAutomationValuePattern, SupportedTextSelection_None,
     TextPatternRangeEndpoint_End, TextPatternRangeEndpoint_Start, TextUnit_Character,
     UIA_TextPatternId, UIA_ValuePatternId, TreeScope_Descendants, UIA_HasKeyboardFocusPropertyId,
@@ -71,6 +71,55 @@ const SAFETY_NET_MS: u64 = 1000;
 /// A burst of change notices (a held key, an animated page) is read at most
 /// this often.
 const EVENT_MIN_GAP_MS: u64 = 30;
+
+/// The longest one UIA call into the checked app may take.
+const UIA_CALL_TIMEOUT_MS: u32 = 1500;
+/// A full poll slower than this counts as a strike against the app.
+const SLOW_POLL: Duration = Duration::from_millis(500);
+/// Strikes in a row before the app is paused.
+const SLOW_STRIKES: u32 = 3;
+/// First pause; it doubles on each repeat, up to SLOW_PAUSE_MAX.
+const SLOW_PAUSE: Duration = Duration::from_secs(30);
+const SLOW_PAUSE_MAX: Duration = Duration::from_secs(300);
+
+/// Circuit breaker: an app whose checks keep crawling (hung, or a huge
+/// document) is paused for a while, so it can't keep the watcher busy and
+/// the machine sluggish. Keyed by the foreground exe.
+#[derive(Default)]
+struct SlowApps {
+    apps: HashMap<String, SlowApp>,
+}
+
+#[derive(Default)]
+struct SlowApp {
+    strikes: u32,
+    pauses: u32,
+    until: Option<Instant>,
+}
+
+impl SlowApps {
+    fn paused(&self, exe: &str, now: Instant) -> bool {
+        self.apps.get(exe).and_then(|a| a.until).is_some_and(|t| now < t)
+    }
+
+    /// Count one full poll. Returns the pause length when this poll paused the app.
+    fn record(&mut self, exe: &str, took: Duration, now: Instant) -> Option<Duration> {
+        let a = self.apps.entry(exe.to_string()).or_default();
+        if took < SLOW_POLL {
+            a.strikes = 0;
+            return None;
+        }
+        a.strikes += 1;
+        if a.strikes < SLOW_STRIKES {
+            return None;
+        }
+        a.strikes = 0;
+        let pause = (SLOW_PAUSE * 2u32.pow(a.pauses.min(4))).min(SLOW_PAUSE_MAX);
+        a.pauses += 1;
+        a.until = Some(now + pause);
+        Some(pause)
+    }
+}
 
 /// What a full poll found about the text since the previous one.
 #[derive(Clone, Copy, PartialEq)]
@@ -209,14 +258,24 @@ fn watcher(app: AppHandle) {
             crate::logging::log_error("inline_check", "CoInitializeEx failed");
             return;
         }
-        let automation: IUIAutomation =
-            match CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) {
-                Ok(a) => a,
-                Err(e) => {
-                    crate::logging::log_error("inline_check", &format!("UIA init failed: {e}"));
-                    return;
-                }
-            };
+        // CUIAutomation8 (Windows 8+) allows call time limits; plain
+        // CUIAutomation is the fallback.
+        let automation: IUIAutomation = match CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)
+            .or_else(|_| CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER))
+        {
+            Ok(a) => a,
+            Err(e) => {
+                crate::logging::log_error("inline_check", &format!("UIA init failed: {e}"));
+                return;
+            }
+        };
+        // Windows waits up to 20 s for a hung app to answer one UIA call, and
+        // the whole watcher waits with it. Cap each call instead.
+        if let Ok(a2) = automation.cast::<IUIAutomation2>() {
+            let _ = a2.SetConnectionTimeout(UIA_CALL_TIMEOUT_MS);
+            let _ = a2.SetTransactionTimeout(UIA_CALL_TIMEOUT_MS);
+        }
+        let mut slow_apps = SlowApps::default();
         let (wake_tx, wake_rx) = channel::<Wake>();
         let handler: IUIAutomationFocusChangedEventHandler =
             FocusHandler { tx: Mutex::new(wake_tx.clone()) }.into();
@@ -502,6 +561,23 @@ fn watcher(app: AppHandle) {
                     crate::logging::log_info("inline_check", &format!("woke accessibility in {woke} Chromium widget(s)"));
                 }
             }
+            // A paused (slow) app: draw nothing and don't touch it.
+            let mut fg_pid = 0u32;
+            GetWindowThreadProcessId(fg, Some(&mut fg_pid));
+            let fg_exe = process_name(fg_pid);
+            if slow_apps.paused(&fg_exe, Instant::now()) {
+                if was_active {
+                    let _ = overlay_tx.send(Vec::new());
+                    was_active = false;
+                }
+                last_squiggles.clear();
+                last_field_focused = false;
+                if last_reason != "app paused (slow)" {
+                    crate::logging::log_info("inline_check", &format!("target: {last_reason} -> app paused (slow)"));
+                    last_reason = "app paused (slow)";
+                }
+                continue;
+            }
             if !warmed {
                 warmed = true;
                 let sens = gector_sensitivity.clone();
@@ -634,6 +710,15 @@ fn watcher(app: AppHandle) {
                 trusted = saw_events;
             }
             
+            if let Some(pause) = slow_apps.record(&fg_exe, last_full.elapsed(), Instant::now()) {
+                crate::logging::log_info(
+                    "inline_check",
+                    &format!(
+                        "{fg_exe} answered slowly {SLOW_STRIKES} times in a row; pausing checks there for {}s",
+                        pause.as_secs()
+                    ),
+                );
+            }
             let active = !squiggles.is_empty();
             // Safety net for the per-window wake-up: a Chromium field that
             // still has no text pattern after WAKE_FALLBACK gets the old
@@ -1670,4 +1755,37 @@ mod verify_tests {
         assert_eq!(got.unwrap(), "I have, after a great deal of careful thought, the apple.");
     }
 
+}
+
+#[cfg(test)]
+mod slow_app_tests {
+    use super::*;
+
+    #[test]
+    fn three_slow_checks_in_a_row_pause_the_app_and_the_pause_doubles() {
+        let mut s = SlowApps::default();
+        let t = Instant::now();
+        let slow = Duration::from_millis(800);
+        assert_eq!(s.record("x.exe", slow, t), None);
+        assert_eq!(s.record("x.exe", slow, t), None);
+        assert_eq!(s.record("x.exe", slow, t), Some(SLOW_PAUSE));
+        assert!(s.paused("x.exe", t + Duration::from_secs(29)));
+        assert!(!s.paused("x.exe", t + Duration::from_secs(31)));
+        assert!(!s.paused("other.exe", t));
+        for _ in 0..2 {
+            s.record("x.exe", slow, t);
+        }
+        assert_eq!(s.record("x.exe", slow, t), Some(SLOW_PAUSE * 2));
+    }
+
+    #[test]
+    fn one_fast_check_resets_the_strikes() {
+        let mut s = SlowApps::default();
+        let t = Instant::now();
+        let slow = Duration::from_millis(800);
+        s.record("x.exe", slow, t);
+        s.record("x.exe", slow, t);
+        s.record("x.exe", Duration::from_millis(20), t);
+        assert_eq!(s.record("x.exe", slow, t), None);
+    }
 }
