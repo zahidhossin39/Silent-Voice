@@ -198,6 +198,12 @@ pub fn check_timed(
         })
         .collect();
     drop(cache_guard); // don't hold the linter lock through GECToR below
+    // Harper can flag one misspelled word twice ("nam": Spelling, and
+    // Capitalization to "Nam"). Both got drawn and the blue one hid the red.
+    // On an exact same span, spelling wins.
+    let spelled: Vec<(usize, usize)> =
+        issues.iter().filter(|i| i.kind == "Spelling").map(|i| (i.start, i.end)).collect();
+    issues.retain(|i| i.kind == "Spelling" || !spelled.contains(&(i.start, i.end)));
     timing.harper_ms = harper_start.elapsed().as_millis();
     // Scan text for consecutive duplicate words
     let chars: Vec<char> = text.chars().collect();
@@ -334,6 +340,33 @@ pub fn check_timed(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// "nam" got a spelling AND a capitalization lint ("Nam"); both were
+    /// drawn and the blue one covered the red. One word, one issue: spelling.
+    #[test]
+    fn a_misspelled_word_gets_only_the_spelling_issue() {
+        let text = "my nam is Sam";
+        let on_nam: Vec<String> = check(text, "", &["Gector".to_string()], "medium")
+            .into_iter()
+            .filter(|i| i.start == 3 && i.end == 6)
+            .map(|i| i.kind)
+            .collect();
+        assert_eq!(on_nam, vec!["Spelling".to_string()]);
+    }
+
+    /// Prints each issue's word, kind and category for the WhatsApp sample.
+    /// Needs the GECToR model: `cargo test --no-default-features --lib
+    /// proofread::tests::live_kinds -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn live_kinds() {
+        for text in ["yo i yo nam is a hreo and to the heroen how are youo nice to meat you", "My nam is Sam."] {
+        for i in check(text, "", &[], "medium") {
+            let w: String = text.chars().skip(i.start).take(i.end - i.start).collect();
+            println!("{w:?} kind={} cat={:?} sugg={:?} msg={:?}", i.kind, crate::system::inline_types::Category::of(&i.kind), i.suggestions, i.message);
+        }
+        }
+    }
 
     #[test]
     fn skips_json_and_template_text() {

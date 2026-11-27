@@ -449,9 +449,10 @@ fn watcher(app: AppHandle) {
                             issues.iter().filter(|i| i.kind == super::inline_types::CLARITY_KIND).count()
                         ),
                         None => format!(
-                            "lint: {} chars, {} issues, harper {}ms, gector {}ms, waited {}ms, ready {}ms",
+                            "lint: {} chars, {} issues ({}), harper {}ms, gector {}ms, waited {}ms, ready {}ms",
                             last_chars.len(),
                             issues.len(),
+                            issues.iter().map(|i| i.kind.as_str()).collect::<Vec<_>>().join(" "),
                             r.timing.harper_ms,
                             r.timing.gector_ms,
                             r.waited_ms,
