@@ -22,7 +22,7 @@ use super::lint_worker::{rebase_issues, LintResult, LintWorker, TextEdit};
 use super::win_events::WinEvents;
 use tauri::{AppHandle, Emitter, Manager};
 use windows::core::{implement, Interface};
-use windows::Win32::Foundation::{CloseHandle, HANDLE, RECT};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, RECT};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, SAFEARRAY,
 };
@@ -179,12 +179,28 @@ pub fn start(app: AppHandle) {
     std::thread::spawn(move || watcher(app));
 }
 
-/// Undo the system-wide screen-reader flag we set to activate WebView2
-/// accessibility (WhatsApp etc.), so other apps don't stay in accessibility
-/// mode after Silent Voice exits.
+/// Set only when the per-window wake-up (chromium_a11y) did not give a
+/// Chromium field a text pattern and we fell back to the system-wide flag.
+static FLAG_SET_BY_US: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// How long a Chromium field may stay unreadable after the wake-up before we
+/// fall back to the system-wide screen-reader flag.
+const WAKE_FALLBACK: Duration = Duration::from_secs(4);
+
+fn set_screen_reader_flag() {
+    if !FLAG_SET_BY_US.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        unsafe {
+            let _ = SystemParametersInfoW(SPI_SETSCREENREADER, 1, None, SPIF_SENDCHANGE);
+        }
+    }
+}
+
+/// Undo the system-wide screen-reader flag, but only if we set it: a real
+/// screen reader (NVDA, Narrator) sets it too and must keep it.
 pub fn reset_screen_reader() {
-    unsafe {
-        let _ = SystemParametersInfoW(SPI_SETSCREENREADER, 0, None, SPIF_SENDCHANGE);
+    if FLAG_SET_BY_US.swap(false, std::sync::atomic::Ordering::SeqCst) {
+        unsafe {
+            let _ = SystemParametersInfoW(SPI_SETSCREENREADER, 0, None, SPIF_SENDCHANGE);
+        }
     }
 }
 
@@ -290,11 +306,13 @@ fn watcher(app: AppHandle) {
         // no evidence to diagnose from. Logged on transition only — logging
         // every poll would write thousands of lines an hour.
         let mut last_reason = "";
-        // The screen-reader flag + focus handler make every Chromium/Electron
-        // app build accessibility trees (needed for WebView2 apps like
-        // WhatsApp, but a system-wide CPU/memory cost) — so they're only
-        // engaged while the user's toggle is actually ON.
+        // The focus handler makes UiaClientsAreListening() true, and the
+        // Chromium wake-up (chromium_a11y) turns on accessibility in the
+        // foreground app only. Both are engaged only while the toggle is ON.
         let mut a11y_engaged = false;
+        let mut last_fg = HWND::default();
+        let mut fg_is_chromium = false;
+        let mut unreadable_since: Option<Instant> = None;
         // First real lint pays a cold-start (GECToR ONNX ~100MB + Harper dict).
         // Warm both once, off-thread, the moment proofreading engages so the
         // user's first dictation isn't the one that hitches.
@@ -456,16 +474,34 @@ fn watcher(app: AppHandle) {
                 }
                 if a11y_engaged {
                     let _ = automation.RemoveFocusChangedEventHandler(&handler);
+                    if let Some(ev) = &events {
+                        ev.answer_probes(false);
+                    }
                     reset_screen_reader();
                     a11y_engaged = false;
+                    last_fg = HWND::default();
                 }
                 std::thread::sleep(Duration::from_millis(600));
                 continue;
             }
             if !a11y_engaged {
-                let _ = SystemParametersInfoW(SPI_SETSCREENREADER, 1, None, SPIF_SENDCHANGE);
                 let _ = automation.AddFocusChangedEventHandler(None, &handler);
+                if let Some(ev) = &events {
+                    ev.answer_probes(true);
+                }
                 a11y_engaged = true;
+            }
+            // A new foreground window: wake Chromium accessibility in it (a
+            // no-op for non-Chromium apps, which have no render widget).
+            let fg = GetForegroundWindow();
+            if fg != last_fg {
+                last_fg = fg;
+                let woke = super::chromium_a11y::wake(fg);
+                fg_is_chromium = woke > 0;
+                unreadable_since = None;
+                if woke > 0 {
+                    crate::logging::log_info("inline_check", &format!("woke accessibility in {woke} Chromium widget(s)"));
+                }
             }
             if !warmed {
                 warmed = true;
@@ -600,6 +636,21 @@ fn watcher(app: AppHandle) {
             }
             
             let active = !squiggles.is_empty();
+            // Safety net for the per-window wake-up: a Chromium field that
+            // still has no text pattern after WAKE_FALLBACK gets the old
+            // system-wide flag (WebView2 apps like WhatsApp must keep working).
+            if fg_is_chromium && reason == "no text element (no tree)" {
+                let since = *unreadable_since.get_or_insert_with(Instant::now);
+                if since.elapsed() >= WAKE_FALLBACK && !FLAG_SET_BY_US.load(std::sync::atomic::Ordering::SeqCst) {
+                    crate::logging::log_info(
+                        "inline_check",
+                        "Chromium field still unreadable after the wake-up; turning on the screen-reader flag",
+                    );
+                    set_screen_reader_flag();
+                }
+            } else {
+                unreadable_since = None;
+            }
             if reason != last_reason {
                 crate::logging::log_info(
                     "inline_check",
@@ -716,6 +767,7 @@ fn is_transient_miss(reason: &str) -> bool {
     matches!(
         reason,
         "no text element"
+            | "no text element (no tree)"
             | "no text pattern"
             | "no document range"
             | "GetText failed"
@@ -780,7 +832,12 @@ fn poll_once(
         }
         let el = match resolve_text_element(automation, &el) {
             Some(e) => e,
-            None => return (Vec::new(), "no text element", Change::None),
+            // Chromium elements report FrameworkId "Chrome" once its tree is
+            // awake; anything else in a Chromium window means it is still asleep.
+            None => {
+                let awake = el.CurrentFrameworkId().map(|f| f.to_string() == "Chrome").unwrap_or(false);
+                return (Vec::new(), if awake { "no text element" } else { "no text element (no tree)" }, Change::None);
+            }
         };
         // The field's own screen box. Rects that fall outside it belong to text
         // scrolled out of view — UIA still reports rects for some of those, and

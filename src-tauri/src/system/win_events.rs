@@ -19,6 +19,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 const WM_WATCH: u32 = WM_APP + 1;
+const WM_PROBES: u32 = WM_APP + 2;
+const EVENT_SYSTEM_ALERT: u32 = 0x0002;
+/// Chromium fires EVENT_SYSTEM_ALERT with this object id to ask "is a screen
+/// reader listening?" (see chromium_a11y.rs).
+const OBJID_PROBE: i32 = 1;
 const OBJID_WINDOW: i32 = 0;
 const OBJID_CARET: i32 = -8;
 const EVENT_OBJECT_LOCATIONCHANGE: u32 = 0x800B;
@@ -57,7 +62,31 @@ impl WinEvents {
             let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
             let _ = tx.send(GetCurrentThreadId());
             let mut hooks: Vec<HWINEVENTHOOK> = Vec::new();
+            let mut probe_hook: Option<HWINEVENTHOOK> = None;
             while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                if msg.message == WM_PROBES {
+                    // System-wide, but alerts are rare, so it costs nothing.
+                    match (msg.wParam.0 != 0, probe_hook.take()) {
+                        (true, None) => {
+                            let h = SetWinEventHook(
+                                EVENT_SYSTEM_ALERT,
+                                EVENT_SYSTEM_ALERT,
+                                None,
+                                Some(on_event),
+                                0,
+                                0,
+                                WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+                            );
+                            probe_hook = (!h.is_invalid()).then_some(h);
+                        }
+                        (true, Some(h)) => probe_hook = Some(h),
+                        (false, Some(h)) => {
+                            let _ = UnhookWinEvent(h);
+                        }
+                        (false, None) => {}
+                    }
+                    continue;
+                }
                 if msg.message == WM_WATCH {
                     for h in hooks.drain(..) {
                         let _ = UnhookWinEvent(h);
@@ -96,6 +125,14 @@ impl WinEvents {
         }
     }
 
+    /// Answer Chromium's "is a screen reader here?" probes from any app, so
+    /// windows opened later wake their accessibility tree too.
+    pub fn answer_probes(&self, on: bool) {
+        unsafe {
+            let _ = PostThreadMessageW(self.thread_id, WM_PROBES, WPARAM(on as usize), LPARAM(0));
+        }
+    }
+
     /// Events received so far, for "did anything happen since then?" checks.
     pub fn count() -> u64 {
         EVENTS.load(Ordering::SeqCst)
@@ -110,12 +147,18 @@ impl WinEvents {
 unsafe extern "system" fn on_event(
     _hook: HWINEVENTHOOK,
     event: u32,
-    _hwnd: HWND,
+    hwnd: HWND,
     id_object: i32,
     _id_child: i32,
     _thread: u32,
     _time: u32,
 ) {
+    if event == EVENT_SYSTEM_ALERT {
+        if id_object == OBJID_PROBE && super::chromium_a11y::is_render_widget(hwnd) {
+            super::chromium_a11y::answer_probe(hwnd);
+        }
+        return;
+    }
     // Location changes fire for every moving object (mouse cursor, animated
     // elements); only the caret and whole windows matter here.
     if event == EVENT_OBJECT_LOCATIONCHANGE && id_object != OBJID_CARET && id_object != OBJID_WINDOW {

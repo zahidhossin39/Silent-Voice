@@ -149,6 +149,16 @@ that arrives without a notice drops the trust. Same Notepad test, debug build:
 Not yet tested: Chromium/Electron apps (do they send notices?) and
 scrolling. Both fall back to the old polling if notices don't arrive.
 
+**Step 5 (2026-11-27).** The system-wide screen-reader flag is no longer set.
+`system/chromium_a11y.rs` wakes accessibility in the foreground app only
+(`WM_GETOBJECT` id 1 to its `Chrome_RenderWidgetHostHWND`), and the event
+thread answers Chromium's `EVENT_SYSTEM_ALERT` probes. A fresh Edge with the
+flag off was readable even before the wake (today's Chromium wakes on a UIA
+query), so the wake is a safety net for WebView2 apps. If a Chromium field
+still has no accessibility tree after 4 s, the old flag is turned on as a
+fallback (logged), and it is reset only if Silent Voice set it.
+WhatsApp without the flag is not re-verified yet.
+
 **Expected gain.** Steps 1-4 remove most of the per-tick work: about 2,000 COM
 calls/s go to almost none when idle, and the lint stops blocking the drawing.
 That is where "much faster" comes from. Step 0 will give the real before/after
