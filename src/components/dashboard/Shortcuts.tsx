@@ -295,6 +295,24 @@ function Keycaps({ value, dim = false }: { value: string; dim?: boolean }) {
   );
 }
 
+function PencilIcon() {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      aria-hidden
+      className="h-3.5 w-3.5 shrink-0 text-sv-muted transition group-enabled:group-hover:text-sv-accent"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={2}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <path d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16z" />
+      <path d="m13.5 6.5 4 4" />
+    </svg>
+  );
+}
+
 const MOD_NAMES: [keyof KeyboardEvent, string][] = [
   ["ctrlKey", "Ctrl"],
   ["altKey", "Alt"],
@@ -367,10 +385,12 @@ function KeyCapture({
           setRejected(null);
           setRecording((r) => !r);
         }}
-        className={`group flex min-h-11 items-center gap-2 rounded-xl border px-2 py-1.5 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sv-accent disabled:cursor-not-allowed ${
+        // Changeable keys sit in a framed button with a pencil; built-in keys
+        // (Esc, Alt+Shift+G) are bare keycaps, so the difference reads at a glance.
+        className={`group flex min-h-11 items-center gap-2.5 rounded-xl border py-1.5 pl-2 pr-2.5 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sv-accent disabled:cursor-not-allowed disabled:opacity-60 ${
           recording
-            ? "border-sv-accent bg-sv-accent/10"
-            : "border-transparent hover:border-sv-border hover:bg-sv-surface-2/60"
+            ? "border-sv-accent bg-sv-accent/10 ring-2 ring-sv-accent/25"
+            : "border-sv-border bg-sv-bg/50 enabled:hover:border-sv-accent/70 enabled:hover:bg-sv-accent/5"
         }`}
       >
         {recording ? (
@@ -385,11 +405,15 @@ function KeyCapture({
         ) : (
           <Keycaps value={value} dim={disabled} />
         )}
+        {!recording && <PencilIcon />}
       </button>
       {recording && (
         <div className="absolute right-0 top-full z-10 mt-1.5 w-max max-w-[280px] rounded-lg border border-sv-border bg-sv-surface-2 px-3 py-2 text-right text-[12px] text-sv-muted shadow-xl">
           {rejected ? <span className="text-sv-warn">{rejected}. </span> : null}
           Esc to cancel
+          <div className="mt-1 text-[11.5px] leading-snug">
+            Nothing happening? Another app may be using that combination. Try a different one.
+          </div>
           {suggestions && (
             <div className="mt-1.5 flex justify-end gap-1.5">
               {suggestions.map((k) => (
