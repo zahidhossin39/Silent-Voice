@@ -22,7 +22,7 @@ Labels: ✅ = checked in code by Claude. 🔁 = Gemini found it too. 📜 = the 
 - [x] **1. History settings delete entries while you scroll** ✅
   `src/components/dashboard/History.tsx:60-68, 200-218, 271-275`, `shared/ScrollNumberPicker.tsx`, `stores/historyStore.ts:136-141`.
   Every value the number picker passes is saved, and saving runs the pruner, which deletes entries and recordings for good. Scrolling "History limit" from 100 down to 40 and back deletes entries 41-100. "Custom…" auto-delete starts at 7 days, so it deletes everything older than a week before you type your number. There is no confirm and no undo.
-- [ ] **2. Long dictations lose their ending (CoEdIT grammar pass)** ✅
+- [x] **2. Long dictations lose their ending (CoEdIT grammar pass)** ✅
   `src-tauri/src/coedit.rs:229`. Output stops at `min(input+16, 128)` tokens. The cut text passes every safety check and gets pasted.
 - [ ] **3. "Skip setup" during the onboarding mic test leaves the mic recording** ✅
   `src/components/onboarding/Onboarding.tsx:228-236`. The next hotkey press is ignored, and its release pastes everything said since onboarding.
