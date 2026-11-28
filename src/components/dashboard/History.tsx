@@ -6,6 +6,7 @@ import TranscriptList from "../shared/TranscriptList";
 import ConfirmDialog from "../shared/ConfirmDialog";
 import ScrollNumberPicker from "../shared/ScrollNumberPicker";
 import { pruneAudioClips } from "../../services/tauriBridge";
+import { customFromRetention, entriesRemovedBy } from "../../services/historyPrune";
 import { Toggle } from "./Settings";
 import type { Settings } from "../../types";
 
@@ -31,6 +32,18 @@ const SELECT_CLS =
 // ever — not once per session.
 const STORAGE_HINT_KEY = "sv-history-storage-hint";
 
+// Settings that delete data. While the Storage panel is open these are only a
+// draft: the number pickers report every value they pass, so saving each one
+// would delete entries the user merely scrolled past.
+const DRAFT_KEYS = [
+  "history_limit",
+  "history_retention",
+  "history_retention_custom_value",
+  "history_retention_custom_unit",
+  "audio_clip_limit",
+] as const;
+type Draft = Partial<Pick<Settings, (typeof DRAFT_KEYS)[number]>>;
+
 export default function History() {
   const entries = useHistoryStore((s) => s.entries);
   const clear = useHistoryStore((s) => s.clear);
@@ -39,6 +52,9 @@ export default function History() {
   const setSettings = useSettingsStore((s) => s.setSettings);
   const [confirmClear, setConfirmClear] = useState(false);
   const [storageOpen, setStorageOpen] = useState(false);
+  const [draft, setDraft] = useState<Draft>({});
+  const [pending, setPending] = useState<{ entries: number; clips: number | null } | null>(null);
+  const shown = { ...settings, ...draft };
   const [coach, setCoach] = useState(false);
 
   const dismissCoach = () => {
@@ -70,14 +86,57 @@ export default function History() {
   // Esc closes the slide-over.
   useEffect(() => {
     if (!storageOpen) return;
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && setStorageOpen(false);
+    // The confirm dialog handles its own Esc.
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && !pending && closeStorage();
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [storageOpen]);
+  });
 
   const openStorage = () => {
+    setDraft({});
     setStorageOpen(true);
     if (coach) dismissCoach();
+  };
+
+  // Draft keys stay local until the panel closes; everything else saves now.
+  const editStorage = (patch: Partial<Settings>) => {
+    const d: Draft = {};
+    const rest: Partial<Settings> = {};
+    for (const [k, v] of Object.entries(patch)) {
+      if ((DRAFT_KEYS as readonly string[]).includes(k)) (d as Record<string, unknown>)[k] = v;
+      else (rest as Record<string, unknown>)[k] = v;
+    }
+    if (d.history_retention === "custom" && shown.history_retention !== "custom") {
+      Object.assign(d, customFromRetention(shown.history_retention));
+    }
+    if (Object.keys(d).length) setDraft((cur) => ({ ...cur, ...d }));
+    if (Object.keys(rest).length) setSettings(rest);
+  };
+
+  const commitStorage = () => {
+    const clips = pending?.clips ?? null;
+    if (Object.keys(draft).length) setSettings(draft);
+    if (clips !== null) void pruneAudioClips(clips);
+    setPending(null);
+    setDraft({});
+    setStorageOpen(false);
+  };
+
+  const discardStorage = () => {
+    setPending(null);
+    setDraft({});
+    setStorageOpen(false);
+  };
+
+  // Closing applies the draft, asking first if it would delete anything.
+  const closeStorage = () => {
+    const removed = entriesRemovedBy(entries, shown);
+    const clips =
+      shown.save_audio && shown.audio_clip_limit < settings.audio_clip_limit
+        ? shown.audio_clip_limit
+        : null;
+    if (removed > 0 || clips !== null) setPending({ entries: removed, clips });
+    else commitStorage();
   };
 
   return (
@@ -114,9 +173,32 @@ export default function History() {
 
       <StorageSheet
         open={storageOpen}
-        onClose={() => setStorageOpen(false)}
-        settings={settings}
-        setSettings={setSettings}
+        onClose={closeStorage}
+        settings={shown}
+        setSettings={editStorage}
+      />
+
+      <ConfirmDialog
+        open={pending !== null}
+        title="Delete older history?"
+        message={
+          <>
+            {pending && pending.entries > 0 && (
+              <>
+                The new settings permanently delete {pending.entries} saved transcription
+                {pending.entries === 1 ? "" : "s"}.{" "}
+              </>
+            )}
+            {pending?.clips != null && (
+              <>Only the newest {pending.clips} recording{pending.clips === 1 ? "" : "s"} will be kept. </>
+            )}
+            This can't be undone.
+          </>
+        }
+        confirmLabel="Delete"
+        cancelLabel="Keep everything"
+        onConfirm={commitStorage}
+        onCancel={discardStorage}
       />
 
       <ConfirmDialog
@@ -269,10 +351,7 @@ function StorageSheet({
               <div className="flex items-center gap-2.5">
                 <ScrollNumberPicker
                   value={settings.audio_clip_limit}
-                  onChange={async (v) => {
-                    setSettings({ audio_clip_limit: v });
-                    await pruneAudioClips(v);
-                  }}
+                  onChange={(v) => setSettings({ audio_clip_limit: v })}
                   min={1}
                   max={500}
                 />
