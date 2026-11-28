@@ -632,19 +632,25 @@ fn open_accessibility_settings() {
 
 #[tauri::command]
 fn set_hotkey(app: AppHandle, state: State<AppState>, accelerator: String) -> Result<(), String> {
-    // Unregister the previous shortcut, then register the new one.
-    let prev = {
-        let cfg = state.config.lock().map_err(|e| e.to_string())?;
-        cfg.hotkey.clone()
-    };
-    if let Ok(s) = Shortcut::from_str(&prev) {
-        let _ = app.global_shortcut().unregister(s);
-    }
+    // Register the new key BEFORE dropping the old one: if the new key is
+    // taken, the old one must keep working (dictation would be dead otherwise).
+    let prev = state.config.lock().map_err(|e| e.to_string())?.hotkey.clone();
     let shortcut = Shortcut::from_str(&accelerator)
-        .map_err(|_| format!("invalid hotkey: {accelerator}"))?;
-    app.global_shortcut()
-        .register(shortcut)
-        .map_err(|e| e.to_string())?;
+        .map_err(|_| format!("'{accelerator}' isn't a key combination Silent Voice can use."))?;
+    let gs = app.global_shortcut();
+    if prev == accelerator && gs.is_registered(shortcut) {
+        return Ok(()); // startup sync / same key picked again
+    }
+    if let Err(e) = gs.register(shortcut) {
+        crate::logging::log_error("hotkey", &format!("could not register '{accelerator}': {e}"));
+        let keep = if prev == accelerator { String::new() } else { format!(" Still using {prev}.") };
+        return Err(format!("{accelerator} is already used by Windows or another app.{keep}"));
+    }
+    if prev != accelerator {
+        if let Ok(s) = Shortcut::from_str(&prev) {
+            let _ = gs.unregister(s);
+        }
+    }
     state.config.lock().map_err(|e| e.to_string())?.hotkey = accelerator;
     Ok(())
 }

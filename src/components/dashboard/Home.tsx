@@ -11,6 +11,7 @@ import { useSettingsStore } from "../../stores/settingsStore";
 import { useModelStore } from "../../stores/modelStore";
 import { useUiStore } from "../../stores/uiStore";
 import { useHistoryStore } from "../../stores/historyStore";
+import { applyHotkey, useHotkeyStore } from "../../stores/hotkeyStore";
 import { useStatsStore, savedMinutes, type DayStat } from "../../stores/statsStore";
 import { isTauri, listenEvent, accessibilityGranted, openAccessibilitySettings } from "../../services/tauriBridge";
 import { formatGB } from "../../services/format";
@@ -38,6 +39,7 @@ function tidyCpuName(raw: string): string {
 export default function Home() {
   const { hardware, loading } = useHardwareInfo();
   const settings = useSettingsStore((s) => s.settings);
+  const hotkeyError = useHotkeyStore((s) => s.error);
   const setSettings = useSettingsStore((s) => s.setSettings);
   const downloadedStt = useModelStore((s) => s.downloaded);
   const recordingState = useUiStore((s) => s.recordingState);
@@ -149,8 +151,13 @@ export default function Home() {
               </div>
               <InlineHotkey
                 value={settings.hotkey}
-                onChange={(hk) => setSettings({ hotkey: hk })}
+                onChange={(hk) => void applyHotkey(hk)}
               />
+              {hotkeyError && (
+                <p role="alert" className="max-w-[260px] text-center text-[11px] text-sv-bad">
+                  {hotkeyError}
+                </p>
+              )}
             </div>
             <p className="text-[11px] text-sv-muted">
               <span className="font-medium text-sv-text">Hold</span> to speak ·{" "}

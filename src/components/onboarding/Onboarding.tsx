@@ -15,6 +15,7 @@ import {
   stopAndTranscribe,
 } from "../../services/tauriBridge";
 import HotkeyRecorder from "../shared/HotkeyRecorder";
+import { applyHotkey, useHotkeyStore } from "../../stores/hotkeyStore";
 import ProviderLogo from "../shared/ProviderLogo";
 import type { DeviceRecommendation, HardwareInfo, SttPreset } from "../../types";
 
@@ -60,7 +61,7 @@ export default function Onboarding() {
   const progress = useModelStore((s) => s.progress);
 
   const [step, setStep] = useState(0);
-  const [hotkeyError, setHotkeyError] = useState<string | null>(null);
+  const hotkeyError = useHotkeyStore((s) => s.error);
   const [selfTestRecording, setSelfTestRecording] = useState(false);
   const [selfTesting, setSelfTesting] = useState(false);
   const [selfTestText, setSelfTestText] = useState<string | null>(null);
@@ -385,10 +386,7 @@ export default function Onboarding() {
               <div className="mt-5">
                 <HotkeyRecorder
                   value={settings.hotkey}
-                  onChange={(accelerator) => {
-                    setHotkeyError(null);
-                    setSettings({ hotkey: accelerator });
-                  }}
+                  onChange={(accelerator) => void applyHotkey(accelerator)}
                   error={hotkeyError}
                 />
               </div>

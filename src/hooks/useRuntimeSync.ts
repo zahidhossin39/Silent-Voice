@@ -1,9 +1,9 @@
 import { useEffect } from "react";
 import { useSettingsStore } from "../stores/settingsStore";
+import { syncHotkey } from "../stores/hotkeyStore";
 import {
   recommendDeviceDefaults,
   updateRuntimeConfig,
-  setHotkey,
   setActiveMode,
   setTextReplacements,
   setBehavior,
@@ -151,7 +151,7 @@ export function useRuntimeSync() {
   }, [model, language, device, vocabulary, useVocabulary, vocabularyStrength, sttCloudProviderId, providers, useGpu]);
 
   useEffect(() => {
-    setHotkey(hotkey).catch(() => {});
+    void syncHotkey(hotkey);
   }, [hotkey]);
 
   useEffect(() => {
