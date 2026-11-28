@@ -971,6 +971,7 @@ fn run(rx: &Receiver<Vec<SquiggleInfo>>, action_tx: &Sender<OverlayAction>) {
             for id in hotkeys {
                 let keyboard_card = popup.shown && KEYBOARD.load(Ordering::Relaxed);
                 match id {
+                    HK_JUMP if super::key_capture::intercept("Alt+Shift+G") => {}
                     HK_JUMP => {
                         let order = issue_order(&infos);
                         if order.is_empty() {

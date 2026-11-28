@@ -489,17 +489,22 @@ function KeyCapture({
   useEffect(() => {
     if (!recording) return;
     let live = true;
-    let captureId = 0; // system-level capture running (desktop app), 0 = none
+    let captureId = 0; // the backend relays Silent Voice's own keys (desktop app), 0 = none
+    // Modifiers seen in this press with no main key yet: if they're all let go
+    // without one, the main key went to another app (its global shortcut).
+    let pressMods: string[] = [];
+    let gotKey = false;
     const stop = () => {
       setRecording(false);
       setHeld([]);
     };
     const finish = (accel: string) => {
+      gotKey = true; // a key arrived (from the page or the backend)
       stop();
       if (accel) pickRef.current(accel);
     };
-    // Keys another app (or Silent Voice) holds never reach the page, so in the
-    // app the backend catches the combination before Windows hands it over.
+    // Silent Voice's own global keys never reach the page; the backend reports
+    // them while the picker is open (instead of starting a dictation).
     let unlisten: () => void = () => {};
     void listenEvent<string>("shortcut://captured", (accel) => live && captureId > 0 && finish(accel)).then((u) => {
       if (live) unlisten = u;
@@ -514,14 +519,32 @@ function KeyCapture({
     const onDown = (e: KeyboardEvent) => {
       e.preventDefault();
       e.stopPropagation();
-      if (["Control", "Alt", "Shift", "Meta"].includes(e.key)) return setHeld(mods(e));
-      if (captureId) return; // the backend reports the main key
+      if (["Control", "Alt", "Shift", "Meta"].includes(e.key)) {
+        const m = mods(e);
+        if (m.length > pressMods.length) pressMods = m;
+        return setHeld(m);
+      }
+      if (!e.key || e.key === "Unidentified") return;
+      gotKey = true;
       if (e.key === "Escape" && !e.ctrlKey && !e.altKey && !e.shiftKey) return stop();
       const accel = buildAccelerator(e);
       if (accel) finish(accel);
       else setRejected(`${e.key === " " ? "Space" : e.key} can't be used here`);
     };
-    const onUp = (e: KeyboardEvent) => setHeld(mods(e));
+    const onUp = (e: KeyboardEvent) => {
+      const m = mods(e);
+      setHeld(m);
+      if (m.length > 0 || !live) return;
+      if (pressMods.length && !gotKey) {
+        const only = pressMods.join(" + ");
+        void logUi("shortcuts", `only ${pressMods.join("+")} arrived: main key held by another app`);
+        setRejected(
+          `Only ${only} reached Silent Voice. If you pressed another key with ${pressMods.length > 1 ? "them" : "it"}, Windows or another app is using that combination. Try a different one`,
+        );
+      }
+      pressMods = [];
+      gotKey = false;
+    };
     const onDownOutside = (e: MouseEvent) => {
       if (ref.current && !ref.current.contains(e.target as Node)) stop();
     };
@@ -529,12 +552,16 @@ function KeyCapture({
     window.addEventListener("keyup", onUp, true);
     window.addEventListener("mousedown", onDownOutside);
     // Leaving the window ends the picker, so keys typed in other apps are never swallowed.
-    window.addEventListener("blur", stop);
+    const onBlur = () => {
+      void logUi("shortcuts", "picker closed: window lost focus");
+      stop();
+    };
+    window.addEventListener("blur", onBlur);
     return () => {
       live = false;
       unlisten();
       void stopKeyCapture(captureId);
-      window.removeEventListener("blur", stop);
+      window.removeEventListener("blur", onBlur);
       window.removeEventListener("keydown", onDown, true);
       window.removeEventListener("keyup", onUp, true);
       window.removeEventListener("mousedown", onDownOutside);

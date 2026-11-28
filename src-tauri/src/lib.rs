@@ -655,22 +655,12 @@ fn set_hotkey(app: AppHandle, state: State<AppState>, accelerator: String) -> Re
     Ok(())
 }
 
-/// Catch the next key combination at the system level (Shortcuts page), so
-/// keys another app holds still arrive. Emits `shortcut://captured`.
-/// Returns false where there is no system-level capture (the page then reads
-/// keys itself).
+/// The Shortcuts page is picking a key: Silent Voice's own global shortcuts
+/// report themselves (`shortcut://captured`) instead of acting. Returns the
+/// capture id for `stop_key_capture`.
 #[tauri::command]
-fn start_key_capture(app: AppHandle) -> Result<u32, String> {
-    // The capture id, or 0 = no system-level capture on this OS.
-    #[cfg(windows)]
-    {
-        crate::system::key_capture::start(app)
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = app;
-        Ok(0)
-    }
+fn start_key_capture(app: AppHandle) -> u32 {
+    crate::system::key_capture::start(app)
 }
 
 /// A line from the page for the log (e.g. why a new shortcut was refused).
@@ -682,12 +672,42 @@ fn log_ui(scope: String, message: String) {
     crate::logging::log_info(&format!("ui/{scope}"), &message);
 }
 
+/// The global shortcut whose key-down the Shortcuts picker took; its key-up
+/// must be ignored too (a release without a press would confuse push-to-talk).
+static PICKER_HELD: Mutex<Option<u32>> = Mutex::new(None);
+
+fn picker_took(app: &AppHandle, shortcut: &Shortcut, state: ShortcutState) -> bool {
+    let mut held = PICKER_HELD.lock().unwrap_or_else(|e| e.into_inner());
+    if let ShortcutState::Released = state {
+        if *held == Some(shortcut.id()) {
+            *held = None;
+            return true;
+        }
+        return false;
+    }
+    if !crate::system::key_capture::active() {
+        return false;
+    }
+    // Report the key by the name the page uses (the saved setting string).
+    let name = app.try_state::<AppState>().and_then(|s| {
+        let c = s.config.lock().ok()?;
+        let found = [&c.hotkey, &c.paste_last_hotkey, &c.tts_hotkey]
+            .into_iter()
+            .find(|h| Shortcut::from_str(h).map_or(false, |s| s == *shortcut))
+            .cloned();
+        found
+    });
+    let Some(name) = name else { return false }; // e.g. Esc-to-cancel: not a pickable key
+    if crate::system::key_capture::intercept(&name) {
+        *held = Some(shortcut.id());
+        return true;
+    }
+    false
+}
+
 #[tauri::command]
 fn stop_key_capture(id: u32) {
-    #[cfg(windows)]
     crate::system::key_capture::stop(id);
-    #[cfg(not(windows))]
-    let _ = id;
 }
 
 #[tauri::command]
@@ -1638,6 +1658,11 @@ pub fn run() {
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, shortcut, event| {
+                    // The Shortcuts page is picking a key: report ours to it
+                    // instead of acting (and ignore that key's release).
+                    if picker_took(app, shortcut, event.state()) {
+                        return;
+                    }
                     // Route between the dictation hotkey and the read-aloud
                     // (TTS) hotkey — both are registered globally.
                     let tts_hotkey = app

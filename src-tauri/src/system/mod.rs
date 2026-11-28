@@ -25,7 +25,6 @@ pub mod chromium_a11y;
 pub mod fix_input;
 #[cfg(windows)]
 pub mod inline_check;
-#[cfg(windows)]
 pub mod key_capture;
 pub mod job;
 pub mod lint_worker;
