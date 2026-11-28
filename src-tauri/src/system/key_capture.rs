@@ -38,7 +38,9 @@ static CAUGHT: Mutex<Option<String>> = Mutex::new(None);
 static SWALLOWED_VK: AtomicU32 = AtomicU32::new(0);
 
 /// Start catching the next combination. Replaces a capture already running.
-pub fn start(app: AppHandle) -> Result<(), String> {
+/// Returns this capture's id, which `stop` needs (so a late stop from an
+/// older picker can't kill a newer capture).
+pub fn start(app: AppHandle) -> Result<u32, String> {
     let gen = GEN.fetch_add(1, Ordering::SeqCst) + 1;
     if let Ok(mut c) = CAUGHT.lock() {
         *c = None;
@@ -95,12 +97,15 @@ pub fn start(app: AppHandle) -> Result<(), String> {
             let _ = app.emit(EVENT, accel);
         }
     });
-    Ok(())
+    Ok(gen)
 }
 
-/// Stop catching (the page closed the picker).
-pub fn stop() {
-    ACTIVE.store(false, Ordering::SeqCst);
+/// Stop capture `id` (the page closed the picker). Ignored if a newer
+/// capture has started since.
+pub fn stop(id: u32) {
+    if GEN.load(Ordering::SeqCst) == id {
+        ACTIVE.store(false, Ordering::SeqCst);
+    }
 }
 
 unsafe extern "system" fn hook_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {

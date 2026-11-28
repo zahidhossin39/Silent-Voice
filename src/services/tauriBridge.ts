@@ -318,12 +318,13 @@ export async function startRecording(device: string | null): Promise<void> {
 
 /** Catch the next key combination at the system level (keys other apps hold
  *  still arrive). Resolves false where unavailable: read keys in the page. */
-export async function startKeyCapture(): Promise<boolean> {
-  if (!isTauri()) return false;
+/** Returns the capture id, or 0 when keys must be read from the page. */
+export async function startKeyCapture(): Promise<number> {
+  if (!isTauri()) return 0;
   try {
-    return await invoke<boolean>("start_key_capture");
+    return await invoke<number>("start_key_capture");
   } catch {
-    return false;
+    return 0;
   }
 }
 
@@ -333,9 +334,9 @@ export async function logUi(scope: string, message: string): Promise<void> {
   await invoke<void>("log_ui", { scope, message }).catch(() => {});
 }
 
-export async function stopKeyCapture(): Promise<void> {
-  if (!isTauri()) return;
-  await invoke<void>("stop_key_capture").catch(() => {});
+export async function stopKeyCapture(id: number): Promise<void> {
+  if (!isTauri() || !id) return;
+  await invoke<void>("stop_key_capture", { id }).catch(() => {});
 }
 
 /** Discard a recording started with startRecording; nothing is transcribed. */

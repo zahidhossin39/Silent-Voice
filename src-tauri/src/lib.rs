@@ -660,16 +660,16 @@ fn set_hotkey(app: AppHandle, state: State<AppState>, accelerator: String) -> Re
 /// Returns false where there is no system-level capture (the page then reads
 /// keys itself).
 #[tauri::command]
-fn start_key_capture(app: AppHandle) -> Result<bool, String> {
+fn start_key_capture(app: AppHandle) -> Result<u32, String> {
+    // The capture id, or 0 = no system-level capture on this OS.
     #[cfg(windows)]
     {
-        crate::system::key_capture::start(app)?;
-        Ok(true)
+        crate::system::key_capture::start(app)
     }
     #[cfg(not(windows))]
     {
         let _ = app;
-        Ok(false)
+        Ok(0)
     }
 }
 
@@ -683,9 +683,11 @@ fn log_ui(scope: String, message: String) {
 }
 
 #[tauri::command]
-fn stop_key_capture() {
+fn stop_key_capture(id: u32) {
     #[cfg(windows)]
-    crate::system::key_capture::stop();
+    crate::system::key_capture::stop(id);
+    #[cfg(not(windows))]
+    let _ = id;
 }
 
 #[tauri::command]

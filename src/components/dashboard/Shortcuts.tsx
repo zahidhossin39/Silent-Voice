@@ -489,7 +489,7 @@ function KeyCapture({
   useEffect(() => {
     if (!recording) return;
     let live = true;
-    let native = false; // system-level capture is running (desktop app)
+    let captureId = 0; // system-level capture running (desktop app), 0 = none
     const stop = () => {
       setRecording(false);
       setHeld([]);
@@ -501,20 +501,21 @@ function KeyCapture({
     // Keys another app (or Silent Voice) holds never reach the page, so in the
     // app the backend catches the combination before Windows hands it over.
     let unlisten: () => void = () => {};
-    void listenEvent<string>("shortcut://captured", (accel) => live && native && finish(accel)).then((u) => {
+    void listenEvent<string>("shortcut://captured", (accel) => live && captureId > 0 && finish(accel)).then((u) => {
       if (live) unlisten = u;
       else u();
     });
-    void startKeyCapture().then((ok) => {
-      native = ok;
-      if (!live && ok) void stopKeyCapture();
+    // Each capture has an id, so this picker's late stop can't end a newer one.
+    void startKeyCapture().then((id) => {
+      if (live) captureId = id;
+      else void stopKeyCapture(id);
     });
     const mods = (e: KeyboardEvent) => MOD_NAMES.filter(([k]) => e[k]).map(([, n]) => n);
     const onDown = (e: KeyboardEvent) => {
       e.preventDefault();
       e.stopPropagation();
       if (["Control", "Alt", "Shift", "Meta"].includes(e.key)) return setHeld(mods(e));
-      if (native) return; // the backend reports the main key
+      if (captureId) return; // the backend reports the main key
       if (e.key === "Escape" && !e.ctrlKey && !e.altKey && !e.shiftKey) return stop();
       const accel = buildAccelerator(e);
       if (accel) finish(accel);
@@ -527,10 +528,13 @@ function KeyCapture({
     window.addEventListener("keydown", onDown, true);
     window.addEventListener("keyup", onUp, true);
     window.addEventListener("mousedown", onDownOutside);
+    // Leaving the window ends the picker, so keys typed in other apps are never swallowed.
+    window.addEventListener("blur", stop);
     return () => {
       live = false;
       unlisten();
-      if (native) void stopKeyCapture();
+      void stopKeyCapture(captureId);
+      window.removeEventListener("blur", stop);
       window.removeEventListener("keydown", onDown, true);
       window.removeEventListener("keyup", onUp, true);
       window.removeEventListener("mousedown", onDownOutside);
