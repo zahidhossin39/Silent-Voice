@@ -1337,6 +1337,13 @@ fn start_recording(state: State<AppState>, device: Option<String>) -> Result<(),
     Ok(())
 }
 
+/// Throw away a recording started with `start_recording` (onboarding's mic
+/// test when the user skips setup). Same path as Esc during a dictation.
+#[tauri::command]
+fn cancel_recording(app: AppHandle) {
+    crate::system::hotkey::cancel_capture(&app);
+}
+
 #[tauri::command]
 async fn stop_and_transcribe(
     app: AppHandle,
@@ -1928,6 +1935,7 @@ pub fn run() {
             copy_audio_file,
             prune_audio_clips,
             start_recording,
+            cancel_recording,
             stop_and_transcribe,
             copy_to_clipboard,
             quit_app,

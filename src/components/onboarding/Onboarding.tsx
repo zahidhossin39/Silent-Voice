@@ -11,6 +11,7 @@ import {
   startMicProbe,
   stopMicProbe,
   startRecording,
+  cancelRecording,
   stopAndTranscribe,
 } from "../../services/tauriBridge";
 import HotkeyRecorder from "../shared/HotkeyRecorder";
@@ -91,7 +92,13 @@ export default function Onboarding() {
     };
   }, [step, settings.audio_device]);
 
-  function finish() {
+  async function finish() {
+    // A running mic test would keep recording after setup closes, and the
+    // next hotkey release would paste everything said since. Throw it away.
+    if (selfTestRecording) {
+      setSelfTestRecording(false);
+      await cancelRecording().catch(() => {});
+    }
     if (reco) {
       setSettings({
         use_gpu: reco.use_gpu,
@@ -229,7 +236,8 @@ export default function Onboarding() {
           <div className="mt-auto">
             <button
               onClick={finish}
-              className="text-left text-xs text-sv-muted hover:text-sv-text"
+              disabled={selfTesting}
+              className="text-left text-xs text-sv-muted hover:text-sv-text disabled:opacity-50"
             >
               Skip setup
             </button>

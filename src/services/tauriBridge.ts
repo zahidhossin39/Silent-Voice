@@ -316,6 +316,12 @@ export async function startRecording(device: string | null): Promise<void> {
   await invoke<void>("start_recording", { device });
 }
 
+/** Discard a recording started with startRecording; nothing is transcribed. */
+export async function cancelRecording(): Promise<void> {
+  if (!isTauri()) return;
+  await invoke<void>("cancel_recording");
+}
+
 export async function stopAndTranscribe(
   modelId: string,
   language: string
