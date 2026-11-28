@@ -61,7 +61,9 @@ export default function Onboarding() {
   const progress = useModelStore((s) => s.progress);
 
   const [step, setStep] = useState(0);
-  const hotkeyError = useHotkeyStore((s) => s.hotkey);
+  const syncError = useHotkeyStore((s) => s.hotkey);
+  const [pickError, setPickError] = useState<string | null>(null);
+  const hotkeyError = pickError ?? syncError;
   const [selfTestRecording, setSelfTestRecording] = useState(false);
   const [selfTesting, setSelfTesting] = useState(false);
   const [selfTestText, setSelfTestText] = useState<string | null>(null);
@@ -386,7 +388,7 @@ export default function Onboarding() {
               <div className="mt-5">
                 <HotkeyRecorder
                   value={settings.hotkey}
-                  onChange={(accelerator) => void applyHotkey(accelerator)}
+                  onChange={(accelerator) => void applyHotkey(accelerator).then(setPickError)}
                   error={hotkeyError}
                 />
               </div>

@@ -7,7 +7,7 @@ import { buildAccelerator } from "../shared/HotkeyRecorder";
 import { Toggle } from "./settings/parts";
 import { DEFAULT_SETTINGS, useSettingsStore } from "../../stores/settingsStore";
 import { applyShortcut, useHotkeyStore, type ShortcutKind } from "../../stores/hotkeyStore";
-import { listenEvent, startKeyCapture, stopKeyCapture } from "../../services/tauriBridge";
+import { listenEvent, logUi, startKeyCapture, stopKeyCapture } from "../../services/tauriBridge";
 
 const JUMP_KEY = "Alt+Shift+G";
 const SUGGESTED = ["F9", "PageUp", "Alt+Space"];
@@ -18,8 +18,10 @@ export default function Shortcuts() {
   const s = useSettingsStore((st) => st.settings);
   const set = useSettingsStore((st) => st.setSettings);
   const errors = useHotkeyStore();
-  // A key the user tried that clashes with another Silent Voice shortcut.
-  const [clash, setClash] = useState<Partial<Record<ShortcutKind, string>>>({});
+  // Why the key the user just picked can't be used, shown as a popup.
+  const [problem, setProblem] = useState<Problem | null>(null);
+  // Bumped to reopen a row's key picker from the popup ("Choose another key").
+  const [reopen, setReopen] = useState<{ kind: ShortcutKind; n: number } | null>(null);
 
   const NAMES: Record<ShortcutKind, string> = {
     hotkey: "Push-to-talk",
@@ -32,21 +34,26 @@ export default function Shortcuts() {
     tts: s.tts_hotkey,
   };
 
-  const pick = (kind: ShortcutKind, accel: string) => {
-    setClash((c) => ({ ...c, [kind]: undefined }));
+  const pick = async (kind: ShortcutKind, accel: string) => {
     if (accel === current[kind]) return;
+    const keep = current[kind];
     const taken =
       (Object.keys(current) as ShortcutKind[]).find((k) => k !== kind && current[k] === accel) ??
       (accel === JUMP_KEY ? "jump" : accel === "Escape" ? "esc" : null);
     if (taken) {
       const what = taken === "jump" ? "Jump to the next mistake" : taken === "esc" ? "Cancel a dictation" : NAMES[taken as ShortcutKind];
-      setClash((c) => ({ ...c, [kind]: `${accel} is already used for "${what}". Pick a different key.` }));
+      void logUi("shortcuts", `refused ${accel} for ${kind}: already Silent Voice's "${what}"`);
+      setProblem({ kind, accel, reason: "ours", what, keep });
       return;
     }
-    void applyShortcut(kind, accel);
+    const err = await applyShortcut(kind, accel);
+    if (err) {
+      void logUi("shortcuts", `refused ${accel} for ${kind}: ${err}`);
+      setProblem({ kind, accel, reason: /already used/i.test(err) ? "other" : "invalid", what: err, keep });
+    }
   };
 
-  const errorFor = (kind: ShortcutKind) => clash[kind] ?? errors[kind];
+  const errorFor = (kind: ShortcutKind) => errors[kind] ?? undefined;
   const statusFor = (kind: ShortcutKind, on = true): [Tone, string] =>
     !on ? ["off", "Off"] : errors[kind] ? ["bad", "Not working"] : ["good", "Active"];
 
@@ -57,9 +64,15 @@ export default function Shortcuts() {
   };
   const changed = (Object.keys(defaults) as ShortcutKind[]).filter((k) => current[k] !== defaults[k]);
   const resetAll = async () => {
-    setClash({});
-    for (const k of changed) await applyShortcut(k, defaults[k]);
+    for (const k of changed) {
+      const err = await applyShortcut(k, defaults[k]);
+      if (err) {
+        setProblem({ kind: k, accel: defaults[k], reason: /already used/i.test(err) ? "other" : "invalid", what: err, keep: current[k] });
+        return;
+      }
+    }
   };
+  const reopenFor = (kind: ShortcutKind) => (reopen?.kind === kind ? reopen.n : 0);
 
   const noVoice = !s.active_tts_voice;
 
@@ -77,7 +90,8 @@ export default function Shortcuts() {
                 <KeyCapture
                   label="Push-to-talk"
                   value={s.hotkey}
-                  onPick={(v) => pick("hotkey", v)}
+                  onPick={(v) => void pick("hotkey", v)}
+                  openSignal={reopenFor("hotkey")}
                   suggestions={SUGGESTED}
                 />
               }
@@ -104,7 +118,7 @@ export default function Shortcuts() {
               desc="Paste your last words again, for when they landed in the wrong place."
               status={statusFor("paste_last")}
               error={errorFor("paste_last")}
-              keys={<KeyCapture label="Paste last dictation" value={s.paste_last_hotkey} onPick={(v) => pick("paste_last", v)} />}
+              keys={<KeyCapture label="Paste last dictation" value={s.paste_last_hotkey} onPick={(v) => void pick("paste_last", v)} openSignal={reopenFor("paste_last")} />}
             />
             <Row
               title="Read selected text aloud"
@@ -129,7 +143,8 @@ export default function Shortcuts() {
                 <KeyCapture
                   label="Read selected text aloud"
                   value={s.tts_hotkey}
-                  onPick={(v) => pick("tts", v)}
+                  onPick={(v) => void pick("tts", v)}
+                  openSignal={reopenFor("tts")}
                   disabled={!s.tts_enabled}
                 />
               }
@@ -184,7 +199,125 @@ export default function Shortcuts() {
           </div>
         </section>
       </div>
+      {problem && (
+        <ProblemDialog
+          problem={problem}
+          name={NAMES[problem.kind]}
+          onRetry={() => {
+            const kind = problem.kind;
+            setProblem(null);
+            setReopen((r) => ({ kind, n: (r?.n ?? 0) + 1 }));
+          }}
+          onClose={() => setProblem(null)}
+        />
+      )}
     </Page>
+  );
+}
+
+interface Problem {
+  kind: ShortcutKind;
+  accel: string; // the key the user tried
+  reason: "ours" | "other" | "invalid";
+  what: string; // the Silent Voice shortcut that owns it, or the backend's message
+  keep: string; // the key still in use
+}
+
+const spaced = (accel: string) => accel.split("+").join(" + ");
+
+// A popup that says what went wrong, what still works, and what to do next.
+function ProblemDialog({
+  problem,
+  name,
+  onRetry,
+  onClose,
+}: {
+  problem: Problem;
+  name: string;
+  onRetry: () => void;
+  onClose: () => void;
+}) {
+  const retryRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    retryRef.current?.focus();
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  const { accel, reason, what, keep } = problem;
+  const title =
+    reason === "ours"
+      ? "This shortcut is already in use"
+      : reason === "other"
+        ? "Another app is using this shortcut"
+        : "This shortcut can't be used";
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onClick={onClose}>
+      <div
+        role="alertdialog"
+        aria-modal="true"
+        aria-labelledby="sc-problem-title"
+        aria-describedby="sc-problem-body"
+        onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-[440px] rounded-2xl border border-sv-border bg-sv-surface p-6 shadow-2xl"
+      >
+        <div className="flex items-start gap-4">
+          <span className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-sv-warn/15 text-sv-warn" aria-hidden>
+            <svg viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
+              <path d="M12 9v4M12 17h.01" />
+              <path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z" />
+            </svg>
+          </span>
+          <div className="min-w-0">
+            <h2 id="sc-problem-title" className="text-[16px] font-semibold text-sv-text">
+              {title}
+            </h2>
+            <div className="mt-3">
+              <Keycaps value={accel} />
+            </div>
+            <div id="sc-problem-body" className="mt-3 space-y-2 text-[13px] leading-relaxed text-sv-muted">
+              {reason === "ours" && (
+                <p>
+                  Silent Voice already uses it for <span className="font-medium text-sv-text">{what}</span>. Each shortcut
+                  needs its own keys.
+                </p>
+              )}
+              {reason === "other" && (
+                <p>
+                  Windows or another program (a launcher, game overlay or chat app, for example) already listens for it, so
+                  Silent Voice can't.
+                </p>
+              )}
+              {reason === "invalid" && <p>{what}</p>}
+              <p>
+                <span className="font-medium text-sv-text">{name}</span> still works with{" "}
+                <span className="whitespace-nowrap font-medium text-sv-text">{spaced(keep)}</span>. Nothing changed.
+              </p>
+              <p className="text-[12.5px]">Tip: Ctrl + Alt + a letter, or a single F-key, is usually free.</p>
+            </div>
+          </div>
+        </div>
+        <div className="mt-6 flex flex-wrap justify-end gap-2">
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-lg border border-sv-border px-4 py-2 text-[13px] font-medium text-sv-muted transition hover:bg-sv-surface-2 hover:text-sv-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sv-accent"
+          >
+            Keep {spaced(keep)}
+          </button>
+          <button
+            ref={retryRef}
+            type="button"
+            onClick={onRetry}
+            className="rounded-lg bg-sv-accent px-4 py-2 text-[13px] font-semibold text-white transition hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sv-accent focus-visible:ring-offset-2 focus-visible:ring-offset-sv-surface"
+          >
+            Choose another key
+          </button>
+        </div>
+      </div>
+    </div>
   );
 }
 
@@ -330,12 +463,15 @@ function KeyCapture({
   onPick,
   disabled = false,
   suggestions,
+  openSignal = 0,
 }: {
   label: string;
   value: string;
   onPick: (accel: string) => void;
   disabled?: boolean;
   suggestions?: string[];
+  // A new non-zero value opens the picker (from the popup's "Choose another key").
+  openSignal?: number;
 }) {
   const [recording, setRecording] = useState(false);
   const [held, setHeld] = useState<string[]>([]);
@@ -343,6 +479,12 @@ function KeyCapture({
   const ref = useRef<HTMLDivElement>(null);
   const pickRef = useRef(onPick);
   pickRef.current = onPick;
+  useEffect(() => {
+    if (openSignal > 0 && !disabled) {
+      setRejected(null);
+      setRecording(true);
+    }
+  }, [openSignal, disabled]);
 
   useEffect(() => {
     if (!recording) return;

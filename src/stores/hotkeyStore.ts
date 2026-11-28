@@ -31,9 +31,9 @@ export async function applyShortcut(kind: ShortcutKind, accelerator: string): Pr
   try {
     await register(kind, accelerator);
   } catch (e) {
-    const msg = String(e);
-    useHotkeyStore.setState({ [kind]: msg });
-    return msg;
+    // The old key is still registered and working, so the row stays
+    // "Active"; the caller shows why the new key was refused.
+    return String(e);
   }
   useHotkeyStore.setState({ [kind]: null });
   useSettingsStore.getState().setSettings({ [SETTING_KEY[kind]]: accelerator });

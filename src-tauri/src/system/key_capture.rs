@@ -90,6 +90,8 @@ pub fn start(app: AppHandle) -> Result<(), String> {
             ACTIVE.store(false, Ordering::SeqCst);
         }
         if let Some(accel) = result {
+            let shown = if accel.is_empty() { "nothing (cancelled)" } else { accel.as_str() };
+            crate::logging::log_info("shortcuts", &format!("key capture caught {shown}"));
             let _ = app.emit(EVENT, accel);
         }
     });

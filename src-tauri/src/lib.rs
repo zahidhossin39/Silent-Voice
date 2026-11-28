@@ -673,6 +673,15 @@ fn start_key_capture(app: AppHandle) -> Result<bool, String> {
     }
 }
 
+/// A line from the page for the log (e.g. why a new shortcut was refused).
+/// Never pass user text here: logs are shared in bug reports.
+#[tauri::command]
+fn log_ui(scope: String, message: String) {
+    let scope: String = scope.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_').take(24).collect();
+    let message: String = message.chars().take(300).collect();
+    crate::logging::log_info(&format!("ui/{scope}"), &message);
+}
+
 #[tauri::command]
 fn stop_key_capture() {
     #[cfg(windows)]
@@ -1968,6 +1977,7 @@ pub fn run() {
             cancel_recording,
             start_key_capture,
             stop_key_capture,
+            log_ui,
             stop_and_transcribe,
             copy_to_clipboard,
             quit_app,

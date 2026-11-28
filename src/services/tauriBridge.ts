@@ -327,6 +327,12 @@ export async function startKeyCapture(): Promise<boolean> {
   }
 }
 
+/** One line into the app log. Never pass user-typed or dictated text. */
+export async function logUi(scope: string, message: string): Promise<void> {
+  if (!isTauri()) return;
+  await invoke<void>("log_ui", { scope, message }).catch(() => {});
+}
+
 export async function stopKeyCapture(): Promise<void> {
   if (!isTauri()) return;
   await invoke<void>("stop_key_capture").catch(() => {});

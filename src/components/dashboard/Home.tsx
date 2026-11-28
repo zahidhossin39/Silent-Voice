@@ -39,7 +39,9 @@ function tidyCpuName(raw: string): string {
 export default function Home() {
   const { hardware, loading } = useHardwareInfo();
   const settings = useSettingsStore((s) => s.settings);
-  const hotkeyError = useHotkeyStore((s) => s.hotkey);
+  const syncError = useHotkeyStore((s) => s.hotkey);
+  const [pickError, setPickError] = useState<string | null>(null);
+  const hotkeyError = pickError ?? syncError;
   const setSettings = useSettingsStore((s) => s.setSettings);
   const downloadedStt = useModelStore((s) => s.downloaded);
   const recordingState = useUiStore((s) => s.recordingState);
@@ -151,7 +153,7 @@ export default function Home() {
               </div>
               <InlineHotkey
                 value={settings.hotkey}
-                onChange={(hk) => void applyHotkey(hk)}
+                onChange={(hk) => void applyHotkey(hk).then(setPickError)}
               />
               {hotkeyError && (
                 <p role="alert" className="max-w-[260px] text-center text-[11px] text-sv-bad">
