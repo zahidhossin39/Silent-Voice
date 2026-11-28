@@ -39,7 +39,7 @@ function tidyCpuName(raw: string): string {
 export default function Home() {
   const { hardware, loading } = useHardwareInfo();
   const settings = useSettingsStore((s) => s.settings);
-  const hotkeyError = useHotkeyStore((s) => s.error);
+  const hotkeyError = useHotkeyStore((s) => s.hotkey);
   const setSettings = useSettingsStore((s) => s.setSettings);
   const downloadedStt = useModelStore((s) => s.downloaded);
   const recordingState = useUiStore((s) => s.recordingState);

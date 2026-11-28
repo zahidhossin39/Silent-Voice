@@ -397,22 +397,17 @@ export async function previewDictationSound(pack: string): Promise<void> {
   }
 }
 
+/** Rejects with a readable message when the key can't be registered; the
+ *  backend then keeps the previous key. */
 export async function setPasteLastHotkey(accelerator: string): Promise<void> {
   if (!isTauri()) return;
-  try {
-    await invoke<void>("set_paste_last_hotkey", { accelerator });
-  } catch (e) {
-    console.warn("set_paste_last_hotkey failed", e);
-  }
+  await invoke<void>("set_paste_last_hotkey", { accelerator });
 }
 
+/** Rejects when the hotkey can't be registered; the voice is stored anyway. */
 export async function setTts(voiceId: string, hotkey: string, enabled: boolean): Promise<void> {
   if (!isTauri()) return;
-  try {
-    await invoke<void>("set_tts", { voiceId, hotkey, enabled });
-  } catch (e) {
-    console.warn("set_tts failed", e);
-  }
+  await invoke<void>("set_tts", { voiceId, hotkey, enabled });
 }
 
 export async function setPopupTheme(theme: string): Promise<void> {

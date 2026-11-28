@@ -9,7 +9,6 @@ import { useSettingsStore } from "../../stores/settingsStore";
 import { useModelStore } from "../../stores/modelStore";
 import { useHardwareInfo } from "../../hooks/useHardwareInfo";
 import { coeditInstalled, gectorInstalled, getAutostart, listInputDevices } from "../../services/tauriBridge";
-import { applyHotkey, useHotkeyStore } from "../../stores/hotkeyStore";
 import { AUTOMATIC, SETTINGS, type Ctx, type SettingDef } from "./settings/catalog";
 import { TOPICS, type TopicId } from "./settings/topics";
 import { AdvancedCard, Rail, Rows, SearchResults, TopicHeading, resolveJumpTarget, useJump } from "./settings/parts";
@@ -28,7 +27,6 @@ export default function Settings() {
   const { hardware } = useHardwareInfo();
 
   const [devices, setDevices] = useState<string[]>([]);
-  const hotkeyError = useHotkeyStore((s) => s.error);
 
   const [coeditReady, setCoeditReady] = useState(false);
   const [gectorReady, setGectorReady] = useState(false);
@@ -66,8 +64,6 @@ export default function Settings() {
   const ctx: Ctx = {
     s: settings,
     set: setSettings,
-    onHotkey: (accelerator) => void applyHotkey(accelerator),
-    hotkeyError,
     devices,
     gpuName: hasDedicatedGpu(hardware) ? hardware?.gpu_name ?? "your GPU" : null,
     coeditReady,

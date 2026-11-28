@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 import { useSettingsStore } from "../stores/settingsStore";
-import { syncHotkey } from "../stores/hotkeyStore";
+import { syncShortcut } from "../stores/hotkeyStore";
 import {
   recommendDeviceDefaults,
   updateRuntimeConfig,
@@ -10,6 +10,7 @@ import {
   setAppProfiles,
   setAutostart,
   setTts,
+  setHotkey,
   setPasteLastHotkey,
   setPopupTheme,
   setPopupSurface,
@@ -151,7 +152,7 @@ export function useRuntimeSync() {
   }, [model, language, device, vocabulary, useVocabulary, vocabularyStrength, sttCloudProviderId, providers, useGpu]);
 
   useEffect(() => {
-    void syncHotkey(hotkey);
+    void syncShortcut("hotkey", () => setHotkey(hotkey));
   }, [hotkey]);
 
   useEffect(() => {
@@ -192,11 +193,11 @@ export function useRuntimeSync() {
   }, [autoStart]);
 
   useEffect(() => {
-    setTts(ttsVoice ?? "", ttsHotkey, ttsEnabled);
+    void syncShortcut("tts", () => setTts(ttsVoice ?? "", ttsHotkey, ttsEnabled));
   }, [ttsVoice, ttsHotkey, ttsEnabled]);
 
   useEffect(() => {
-    setPasteLastHotkey(pasteLastHotkey);
+    void syncShortcut("paste_last", () => setPasteLastHotkey(pasteLastHotkey));
   }, [pasteLastHotkey]);
 
   useEffect(() => {

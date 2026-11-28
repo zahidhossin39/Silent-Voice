@@ -61,7 +61,7 @@ export default function Onboarding() {
   const progress = useModelStore((s) => s.progress);
 
   const [step, setStep] = useState(0);
-  const hotkeyError = useHotkeyStore((s) => s.error);
+  const hotkeyError = useHotkeyStore((s) => s.hotkey);
   const [selfTestRecording, setSelfTestRecording] = useState(false);
   const [selfTesting, setSelfTesting] = useState(false);
   const [selfTestText, setSelfTestText] = useState<string | null>(null);

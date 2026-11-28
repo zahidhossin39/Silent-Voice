@@ -1,35 +1,53 @@
 import { create } from "zustand";
-import { setHotkey } from "../services/tauriBridge";
+import { setHotkey, setPasteLastHotkey, setTts } from "../services/tauriBridge";
 import { useSettingsStore } from "./settingsStore";
 
-// The last push-to-talk registration error, shown wherever the key is edited
-// (and on Home), so a taken key is never a silent failure.
-export const useHotkeyStore = create<{ error: string | null }>(() => ({ error: null }));
+/** The global keys a user can change. */
+export type ShortcutKind = "hotkey" | "paste_last" | "tts";
+
+// The last registration error per key, shown wherever that key is edited (and
+// the push-to-talk one on Home), so a taken key is never a silent failure.
+export const useHotkeyStore = create<Record<ShortcutKind, string | null>>(() => ({
+  hotkey: null,
+  paste_last: null,
+  tts: null,
+}));
+
+function register(kind: ShortcutKind, accelerator: string): Promise<void> {
+  const s = useSettingsStore.getState().settings;
+  if (kind === "hotkey") return setHotkey(accelerator);
+  if (kind === "paste_last") return setPasteLastHotkey(accelerator);
+  return setTts(s.active_tts_voice ?? "", accelerator, s.tts_enabled);
+}
+
+const SETTING_KEY = { hotkey: "hotkey", paste_last: "paste_last_hotkey", tts: "tts_hotkey" } as const;
 
 /**
- * Try `accelerator` as the push-to-talk key and save it only if Windows
- * accepted it. On failure the backend keeps the old key working, and the
- * saved setting stays on that old key. Returns the error message, or null.
+ * Try `accelerator` for this key and save it only if it registered. On
+ * failure the backend keeps the old key working and the setting stays on it.
+ * Returns the error message, or null.
  */
-export async function applyHotkey(accelerator: string): Promise<string | null> {
+export async function applyShortcut(kind: ShortcutKind, accelerator: string): Promise<string | null> {
   try {
-    await setHotkey(accelerator);
+    await register(kind, accelerator);
   } catch (e) {
     const msg = String(e);
-    useHotkeyStore.setState({ error: msg });
+    useHotkeyStore.setState({ [kind]: msg });
     return msg;
   }
-  useHotkeyStore.setState({ error: null });
-  useSettingsStore.getState().setSettings({ hotkey: accelerator });
+  useHotkeyStore.setState({ [kind]: null });
+  useSettingsStore.getState().setSettings({ [SETTING_KEY[kind]]: accelerator });
   return null;
 }
 
-/** Startup / settings sync: register the saved key, surfacing a failure. */
-export async function syncHotkey(accelerator: string): Promise<void> {
+export const applyHotkey = (accelerator: string) => applyShortcut("hotkey", accelerator);
+
+/** Startup / settings sync: register what is saved, surfacing a failure. */
+export async function syncShortcut(kind: ShortcutKind, run: () => Promise<void>): Promise<void> {
   try {
-    await setHotkey(accelerator);
-    useHotkeyStore.setState({ error: null });
+    await run();
+    useHotkeyStore.setState({ [kind]: null });
   } catch (e) {
-    useHotkeyStore.setState({ error: String(e) });
+    useHotkeyStore.setState({ [kind]: String(e) });
   }
 }
