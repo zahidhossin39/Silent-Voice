@@ -7,6 +7,7 @@ import { buildAccelerator } from "../shared/HotkeyRecorder";
 import { Toggle } from "./settings/parts";
 import { DEFAULT_SETTINGS, useSettingsStore } from "../../stores/settingsStore";
 import { applyShortcut, useHotkeyStore, type ShortcutKind } from "../../stores/hotkeyStore";
+import { listenEvent, startKeyCapture, stopKeyCapture } from "../../services/tauriBridge";
 
 const JUMP_KEY = "Alt+Shift+G";
 const SUGGESTED = ["F9", "PageUp", "Alt+Space"];
@@ -36,7 +37,7 @@ export default function Shortcuts() {
     if (accel === current[kind]) return;
     const taken =
       (Object.keys(current) as ShortcutKind[]).find((k) => k !== kind && current[k] === accel) ??
-      (accel === JUMP_KEY ? "jump" : accel === "Esc" ? "esc" : null);
+      (accel === JUMP_KEY ? "jump" : accel === "Escape" ? "esc" : null);
     if (taken) {
       const what = taken === "jump" ? "Jump to the next mistake" : taken === "esc" ? "Cancel a dictation" : NAMES[taken as ShortcutKind];
       setClash((c) => ({ ...c, [kind]: `${accel} is already used for "${what}". Pick a different key.` }));
@@ -340,26 +341,42 @@ function KeyCapture({
   const [held, setHeld] = useState<string[]>([]);
   const [rejected, setRejected] = useState<string | null>(null);
   const ref = useRef<HTMLDivElement>(null);
+  const pickRef = useRef(onPick);
+  pickRef.current = onPick;
 
   useEffect(() => {
     if (!recording) return;
+    let live = true;
+    let native = false; // system-level capture is running (desktop app)
     const stop = () => {
       setRecording(false);
       setHeld([]);
     };
+    const finish = (accel: string) => {
+      stop();
+      if (accel) pickRef.current(accel);
+    };
+    // Keys another app (or Silent Voice) holds never reach the page, so in the
+    // app the backend catches the combination before Windows hands it over.
+    let unlisten: () => void = () => {};
+    void listenEvent<string>("shortcut://captured", (accel) => live && native && finish(accel)).then((u) => {
+      if (live) unlisten = u;
+      else u();
+    });
+    void startKeyCapture().then((ok) => {
+      native = ok;
+      if (!live && ok) void stopKeyCapture();
+    });
     const mods = (e: KeyboardEvent) => MOD_NAMES.filter(([k]) => e[k]).map(([, n]) => n);
     const onDown = (e: KeyboardEvent) => {
       e.preventDefault();
       e.stopPropagation();
-      if (e.key === "Escape" && !e.ctrlKey && !e.altKey && !e.shiftKey) return stop();
       if (["Control", "Alt", "Shift", "Meta"].includes(e.key)) return setHeld(mods(e));
+      if (native) return; // the backend reports the main key
+      if (e.key === "Escape" && !e.ctrlKey && !e.altKey && !e.shiftKey) return stop();
       const accel = buildAccelerator(e);
-      if (accel) {
-        stop();
-        onPick(accel);
-      } else {
-        setRejected(`${e.key === " " ? "Space" : e.key} can't be used here`);
-      }
+      if (accel) finish(accel);
+      else setRejected(`${e.key === " " ? "Space" : e.key} can't be used here`);
     };
     const onUp = (e: KeyboardEvent) => setHeld(mods(e));
     const onDownOutside = (e: MouseEvent) => {
@@ -369,11 +386,14 @@ function KeyCapture({
     window.addEventListener("keyup", onUp, true);
     window.addEventListener("mousedown", onDownOutside);
     return () => {
+      live = false;
+      unlisten();
+      if (native) void stopKeyCapture();
       window.removeEventListener("keydown", onDown, true);
       window.removeEventListener("keyup", onUp, true);
       window.removeEventListener("mousedown", onDownOutside);
     };
-  }, [recording, onPick]);
+  }, [recording]);
 
   return (
     <div ref={ref} className="relative flex flex-col items-end">
@@ -411,9 +431,6 @@ function KeyCapture({
         <div className="absolute right-0 top-full z-10 mt-1.5 w-max max-w-[280px] rounded-lg border border-sv-border bg-sv-surface-2 px-3 py-2 text-right text-[12px] text-sv-muted shadow-xl">
           {rejected ? <span className="text-sv-warn">{rejected}. </span> : null}
           Esc to cancel
-          <div className="mt-1 text-[11.5px] leading-snug">
-            Nothing happening? Another app may be using that combination. Try a different one.
-          </div>
           {suggestions && (
             <div className="mt-1.5 flex justify-end gap-1.5">
               {suggestions.map((k) => (

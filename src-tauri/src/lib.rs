@@ -655,6 +655,30 @@ fn set_hotkey(app: AppHandle, state: State<AppState>, accelerator: String) -> Re
     Ok(())
 }
 
+/// Catch the next key combination at the system level (Shortcuts page), so
+/// keys another app holds still arrive. Emits `shortcut://captured`.
+/// Returns false where there is no system-level capture (the page then reads
+/// keys itself).
+#[tauri::command]
+fn start_key_capture(app: AppHandle) -> Result<bool, String> {
+    #[cfg(windows)]
+    {
+        crate::system::key_capture::start(app)?;
+        Ok(true)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = app;
+        Ok(false)
+    }
+}
+
+#[tauri::command]
+fn stop_key_capture() {
+    #[cfg(windows)]
+    crate::system::key_capture::stop();
+}
+
 #[tauri::command]
 fn preview_dictation_sound(pack: String) {
     // Start, then stop, so the pair can be judged without dictating.
@@ -1942,6 +1966,8 @@ pub fn run() {
             prune_audio_clips,
             start_recording,
             cancel_recording,
+            start_key_capture,
+            stop_key_capture,
             stop_and_transcribe,
             copy_to_clipboard,
             quit_app,

@@ -316,6 +316,22 @@ export async function startRecording(device: string | null): Promise<void> {
   await invoke<void>("start_recording", { device });
 }
 
+/** Catch the next key combination at the system level (keys other apps hold
+ *  still arrive). Resolves false where unavailable: read keys in the page. */
+export async function startKeyCapture(): Promise<boolean> {
+  if (!isTauri()) return false;
+  try {
+    return await invoke<boolean>("start_key_capture");
+  } catch {
+    return false;
+  }
+}
+
+export async function stopKeyCapture(): Promise<void> {
+  if (!isTauri()) return;
+  await invoke<void>("stop_key_capture").catch(() => {});
+}
+
 /** Discard a recording started with startRecording; nothing is transcribed. */
 export async function cancelRecording(): Promise<void> {
   if (!isTauri()) return;
