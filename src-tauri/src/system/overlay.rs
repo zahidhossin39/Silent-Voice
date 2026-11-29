@@ -34,9 +34,20 @@ pub fn create_overlay(app: &AppHandle) -> tauri::Result<()> {
     .always_on_top(true)
     .skip_taskbar(true)
     .shadow(false)
-    .resizable(false)
     .focused(false)
     .visible(false);
+
+    // GTK sizes a NON-resizable window to its content's natural size and ignores
+    // the requested one, so on Linux the pill came up as a 200x200 square. There
+    // the window stays "resizable" but pinned by equal min/max sizes (apply_size
+    // moves the pin).
+    #[cfg(not(target_os = "linux"))]
+    let builder = builder.resizable(false);
+    #[cfg(target_os = "linux")]
+    let builder = builder
+        .resizable(true)
+        .min_inner_size(OVERLAY_W, OVERLAY_H)
+        .max_inner_size(OVERLAY_W, OVERLAY_H);
 
     // Windows stays opaque on purpose: a transparent always-on-top WebView2 window
     // goes invisible on some hardware (see CLAUDE.md hard rule 1). macOS and Linux
@@ -204,7 +215,19 @@ fn apply_size(win: &tauri::WebviewWindow, width: f64, height: f64, center: (i32,
     let scale = win.scale_factor().unwrap_or(1.0);
     let new_w = (width * scale).round() as i32;
     let new_h = (height * scale).round() as i32;
-    let _ = win.set_size(tauri::LogicalSize::new(width, height));
+    let size = tauri::LogicalSize::new(width, height);
+    // Linux: drop the old min/max pin, resize, then pin to the new size.
+    #[cfg(target_os = "linux")]
+    {
+        let _ = win.set_min_size(None::<tauri::Size>);
+        let _ = win.set_max_size(None::<tauri::Size>);
+    }
+    let _ = win.set_size(size);
+    #[cfg(target_os = "linux")]
+    {
+        let _ = win.set_min_size(Some(size));
+        let _ = win.set_max_size(Some(size));
+    }
     let _ = win.set_position(tauri::PhysicalPosition::new(
         center.0 - new_w / 2,
         center.1 - new_h / 2,

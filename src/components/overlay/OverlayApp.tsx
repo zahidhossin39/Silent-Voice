@@ -35,10 +35,13 @@ export default function OverlayApp() {
 
   const ttsControls = (tts === "speaking" || tts === "paused") && state === "idle";
 
-  // Opaque dark fill (this window is the pill; DWM rounds its corners).
+  // Windows: opaque dark fill (this window is the pill; DWM rounds its corners).
+  // macOS/Linux: the window is transparent, so the page must be too, or the
+  // rounded pill sits inside a dark square.
   useEffect(() => {
-    document.documentElement.style.background = PILL_BG;
-    document.body.style.background = PILL_BG;
+    const bg = navigator.userAgent.includes("Windows") ? PILL_BG : "transparent";
+    document.documentElement.style.background = bg;
+    document.body.style.background = bg;
     document.body.style.overflow = "hidden";
   }, []);
 
