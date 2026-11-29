@@ -26,9 +26,9 @@ Labels: ✅ = checked in code by Claude. 🔁 = Gemini found it too. 📜 = the 
   `src-tauri/src/coedit.rs:229`. Output stops at `min(input+16, 128)` tokens. The cut text passes every safety check and gets pasted.
 - [x] **3. "Skip setup" during the onboarding mic test leaves the mic recording** ✅
   `src/components/onboarding/Onboarding.tsx:228-236`. The next hotkey press is ignored, and its release pastes everything said since onboarding.
-- [ ] **4. A failed new hotkey kills dictation** ✅ (2 reviewers) 🔁
+- [x] **4. A failed new hotkey kills dictation** ✅ (2 reviewers) 🔁 ✅
   `src-tauri/src/lib.rs:640-648`, `Home.tsx:150-153`, `useRuntimeSync.ts:154`. The old key is removed first, the new one fails, and nothing rolls back. Home shows no error.
-- [ ] **5. A deleted cloud provider keeps getting your audio** ✅ (2 reviewers)
+- [x] **5. A deleted cloud provider keeps getting your audio** ✅ (2 reviewers) ✅
   `stores/settingsStore.ts:246`, `hooks/useRuntimeSync.ts:134-137`. With no local model set, the backend is never told to stop using the deleted provider's URL and key.
 - [ ] **6. Two dictations close together: the first pastes into the wrong window** ✅ 🔁
   `system/hotkey.rs:738, 1244-1257, 1315`. `target_hwnd` (and `active_app`) are one shared value that the second dictation overwrites.

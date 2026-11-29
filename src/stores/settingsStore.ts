@@ -243,8 +243,14 @@ export const useSettingsStore = create<SettingsState>()(
             p.id === id ? { ...p, ...patch } : p
           ),
         })),
+      // Dictation set to transcribe with this provider goes back to this PC:
+      // a dangling id must never keep sending audio to a deleted provider.
       deleteProvider: (id) =>
-        set((s) => ({ providers: s.providers.filter((p) => p.id !== id) })),
+        set((s) => ({
+          providers: s.providers.filter((p) => p.id !== id),
+          settings:
+            s.settings.stt_cloud_provider_id === id ? { ...s.settings, stt_cloud_provider_id: null } : s.settings,
+        })),
       addSnippet: () =>
         set((s) => ({
           snippets: [
