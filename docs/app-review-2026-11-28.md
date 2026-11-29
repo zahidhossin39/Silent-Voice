@@ -32,7 +32,7 @@ Labels: ✅ = checked in code by Claude. 🔁 = Gemini found it too. 📜 = the 
   `stores/settingsStore.ts:246`, `hooks/useRuntimeSync.ts:134-137`. With no local model set, the backend is never told to stop using the deleted provider's URL and key.
 - [x] **6. Two dictations close together: the first pastes into the wrong window** ✅ 🔁 ✅
   `system/hotkey.rs:738, 1244-1257, 1315`. `target_hwnd` (and `active_app`) are one shared value that the second dictation overwrites.
-- [ ] **7. The Windows "screen reader is on" flag stays on after a crash** ✅
+- [x] **7. The Windows "screen reader is on" flag stays on after a crash** ✅ ✅
   `system/inline_check.rs:240`. It is on right now on this PC. Other apps act as if a screen reader is running.
 - [ ] **8. The fix card swallows keys in every app for up to 20 s** ✅
   `system/squiggle.rs:310-324`. D, F, 1-3, Enter and Esc are eaten system-wide while the Alt+Shift+G card is open, even after you click away or keep typing.

@@ -227,6 +227,7 @@ enum Wake {
 }
 
 pub fn start(app: AppHandle) {
+    recover_after_crash();
     std::thread::spawn(move || watcher(app));
 }
 
@@ -237,8 +238,21 @@ static FLAG_SET_BY_US: std::sync::atomic::AtomicBool = std::sync::atomic::Atomic
 /// fall back to the system-wide screen-reader flag.
 const WAKE_FALLBACK: Duration = Duration::from_secs(4);
 
+/// On disk while the flag is ours. FLAG_SET_BY_US alone dies with the process,
+/// so after a crash or a force-quit nothing ever turned the flag off and every
+/// Chromium app on the PC kept running its accessibility tree (review #7).
+fn flag_marker() -> std::path::PathBuf {
+    dirs::config_dir().unwrap_or_else(|| ".".into()).join("SilentVoice").join("screen-reader-flag-set")
+}
+
 fn set_screen_reader_flag() {
     if !FLAG_SET_BY_US.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        // Marker first: a crash between the two lines then still gets cleaned up.
+        let m = flag_marker();
+        if let Some(dir) = m.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::write(&m, b"");
         unsafe {
             let _ = SystemParametersInfoW(SPI_SETSCREENREADER, 1, None, SPIF_SENDCHANGE);
         }
@@ -251,6 +265,37 @@ pub fn reset_screen_reader() {
     if FLAG_SET_BY_US.swap(false, std::sync::atomic::Ordering::SeqCst) {
         unsafe {
             let _ = SystemParametersInfoW(SPI_SETSCREENREADER, 0, None, SPIF_SENDCHANGE);
+        }
+        let _ = std::fs::remove_file(flag_marker());
+    }
+}
+
+/// Screen readers that turn the flag on themselves (and need it to stay on).
+const SCREEN_READERS: &[&str] = &["narrator.exe", "nvda.exe", "jfw.exe", "zt.exe", "dolphin.exe"];
+
+/// The first running process that is a screen reader, by exe name.
+fn running_screen_reader(names: impl IntoIterator<Item = String>) -> Option<String> {
+    names.into_iter().map(|n| n.to_lowercase()).find(|n| SCREEN_READERS.contains(&n.as_str()))
+}
+
+/// At startup: the last run set the flag and never got to clear it. Clear it
+/// now, unless a real screen reader started since and needs it.
+fn recover_after_crash() {
+    let m = flag_marker();
+    if !m.exists() {
+        return;
+    }
+    let mut sys = sysinfo::System::new();
+    sys.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
+    match running_screen_reader(sys.processes().values().map(|p| p.name().to_string_lossy().into_owned())) {
+        Some(r) => {
+            crate::logging::log_info("inline_check", &format!("left the screen-reader flag on: {r} is running"));
+            let _ = std::fs::remove_file(&m);
+        }
+        None => {
+            crate::logging::log_info("inline_check", "turned off the screen-reader flag a previous run left on");
+            FLAG_SET_BY_US.store(true, std::sync::atomic::Ordering::SeqCst);
+            reset_screen_reader();
         }
     }
 }
@@ -1921,6 +1966,19 @@ mod verify_tests {
         assert_eq!((a, after_a.as_str(), b, end.as_str()), (Ok(()), "okay", Ok(()), "OK"));
     }
 
+}
+
+#[cfg(test)]
+mod screen_reader_tests {
+    use super::*;
+
+    #[test]
+    fn a_running_screen_reader_keeps_the_flag_on_after_a_crash() {
+        let names = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(running_screen_reader(names(&["explorer.exe", "Narrator.exe"])), Some("narrator.exe".into()));
+        assert_eq!(running_screen_reader(names(&["nvda.exe"])), Some("nvda.exe".into()));
+        assert_eq!(running_screen_reader(names(&["chrome.exe", "silent-voice.exe"])), None);
+    }
 }
 
 #[cfg(test)]
