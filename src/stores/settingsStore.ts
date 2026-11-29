@@ -111,6 +111,7 @@ export const DEFAULT_SETTINGS: Settings = {
   active_tts_voice: null,
   paste_last_hotkey: "Alt+Shift+Z",
   jump_hotkey: "Alt+Shift+G",
+  jump_enabled: true,
   tts_hotkey: "Ctrl+Alt+S",
   tts_enabled: true,
   onboarded: false,

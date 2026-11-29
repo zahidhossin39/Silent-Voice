@@ -98,6 +98,7 @@ export function useRuntimeSync() {
   const ttsVoice = useSettingsStore((s) => s.settings.active_tts_voice);
   const pasteLastHotkey = useSettingsStore((s) => s.settings.paste_last_hotkey);
   const jumpHotkey = useSettingsStore((s) => s.settings.jump_hotkey);
+  const jumpEnabled = useSettingsStore((s) => s.settings.jump_enabled);
   const ttsHotkey = useSettingsStore((s) => s.settings.tts_hotkey);
   const ttsEnabled = useSettingsStore((s) => s.settings.tts_enabled);
   const autoStart = useSettingsStore((s) => s.settings.auto_start);
@@ -206,8 +207,8 @@ export function useRuntimeSync() {
   }, [pasteLastHotkey]);
 
   useEffect(() => {
-    void syncShortcut("jump", () => setJumpHotkey(jumpHotkey));
-  }, [jumpHotkey]);
+    void syncShortcut("jump", () => setJumpHotkey(jumpHotkey, jumpEnabled));
+  }, [jumpHotkey, jumpEnabled]);
 
   useEffect(() => {
     setPopupTheme(popupTheme);

@@ -39,6 +39,8 @@ pub struct RuntimeConfig {
     pub paste_last_hotkey: String,
     /// Opens the suggestion card on the next underline (Shortcuts page).
     pub jump_hotkey: String,
+    /// The jump key is switched on (Shortcuts page toggle).
+    pub jump_enabled: bool,
     // When false, whisper.cpp gets `-ng` (force CPU). When true, the sidecar
     // uses its GPU backend if the bundled binary was built with one.
     pub use_gpu: bool,
@@ -144,6 +146,7 @@ impl Default for RuntimeConfig {
             hotkey: "Ctrl+Shift+Space".into(),
             paste_last_hotkey: "Alt+Shift+Z".into(),
             jump_hotkey: "Alt+Shift+G".into(),
+            jump_enabled: true,
             use_gpu: false,
             vocabulary: String::new(),
             use_vocabulary: true,
@@ -711,6 +714,7 @@ fn picker_took(app: &AppHandle, shortcut: &Shortcut, state: ShortcutState) -> bo
         let c = s.config.lock().ok()?;
         let found = [&c.hotkey, &c.paste_last_hotkey, &c.tts_hotkey, &c.jump_hotkey]
             .into_iter()
+            .filter(|h| *h != &c.jump_hotkey || c.jump_enabled)
             .find(|h| Shortcut::from_str(h).map_or(false, |s| s == *shortcut))
             .cloned();
         found
@@ -762,17 +766,34 @@ fn set_paste_last_hotkey(app: AppHandle, state: State<AppState>, accelerator: St
 /// new key is registered before the old one is dropped, so a refused key
 /// leaves the old one working.
 #[tauri::command]
-fn set_jump_hotkey(app: AppHandle, state: State<AppState>, accelerator: String) -> Result<(), String> {
-    let prev = state.config.lock().map_err(|e| e.to_string())?.jump_hotkey.clone();
+fn set_jump_hotkey(app: AppHandle, state: State<AppState>, accelerator: String, enabled: bool) -> Result<(), String> {
+    let (prev, was_enabled) = {
+        let c = state.config.lock().map_err(|e| e.to_string())?;
+        (c.jump_hotkey.clone(), c.jump_enabled)
+    };
     let new = Shortcut::from_str(&accelerator)
         .map_err(|_| format!("'{accelerator}' isn't a key combination Silent Voice can use."))?;
     let gs = app.global_shortcut();
-    if prev == accelerator && gs.is_registered(new) {
+    // Switched off: let go of the key entirely, so other apps can use it.
+    if !enabled {
+        for k in [&prev, &accelerator] {
+            if let Ok(s) = Shortcut::from_str(k) {
+                if gs.is_registered(s) {
+                    let _ = gs.unregister(s);
+                }
+            }
+        }
+        let mut c = state.config.lock().map_err(|e| e.to_string())?;
+        c.jump_hotkey = accelerator;
+        c.jump_enabled = false;
+        return Ok(());
+    }
+    if prev == accelerator && was_enabled && gs.is_registered(new) {
         return Ok(());
     }
     if let Err(e) = gs.register(new) {
         crate::logging::log_error("hotkey", &format!("could not register jump key '{accelerator}': {e}"));
-        let keep = if prev == accelerator { String::new() } else { format!(" Still using {prev}.") };
+        let keep = if prev == accelerator || !was_enabled { String::new() } else { format!(" Still using {prev}.") };
         return Err(format!("{accelerator} is already used by Windows or another app.{keep}"));
     }
     if prev != accelerator {
@@ -780,7 +801,9 @@ fn set_jump_hotkey(app: AppHandle, state: State<AppState>, accelerator: String) 
             let _ = gs.unregister(s);
         }
     }
-    state.config.lock().map_err(|e| e.to_string())?.jump_hotkey = accelerator;
+    let mut c = state.config.lock().map_err(|e| e.to_string())?;
+    c.jump_hotkey = accelerator;
+    c.jump_enabled = true;
     Ok(())
 }
 

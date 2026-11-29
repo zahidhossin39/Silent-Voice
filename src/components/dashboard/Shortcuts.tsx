@@ -4,7 +4,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import Page from "../shared/Page";
 import { buildAccelerator } from "../shared/HotkeyRecorder";
-import { Toggle } from "./settings/parts";
+import { Info, Toggle } from "./settings/parts";
 import { DEFAULT_SETTINGS, useSettingsStore } from "../../stores/settingsStore";
 import { applyShortcut, useHotkeyStore, type ShortcutKind } from "../../stores/hotkeyStore";
 import { listenEvent, logUi, startKeyCapture, stopKeyCapture } from "../../services/tauriBridge";
@@ -184,16 +184,25 @@ export default function Shortcuts() {
           <Group>
             <Row
               title="Jump to the next mistake"
-              desc="When the box you're typing in has an underlined mistake, this opens the suggestion card on it. Does nothing if there's no underline."
-              status={statusFor("jump", s.inline_proofread)}
-              error={s.inline_proofread ? errorFor("jump") : undefined}
+              desc="Opens the fix card on the next underline."
+              info="Works in the box you're typing in, when it has an underlined mistake. With no underline, the key does nothing. The card's own keys are listed below."
+              status={statusFor("jump", s.inline_proofread && s.jump_enabled)}
+              error={s.inline_proofread && s.jump_enabled ? errorFor("jump") : undefined}
+              control={
+                <Toggle
+                  label="Jump to the next mistake"
+                  checked={s.jump_enabled}
+                  onChange={(v) => set({ jump_enabled: v })}
+                  disabled={!s.inline_proofread}
+                />
+              }
               keys={
                 <KeyCapture
                   label="Jump to the next mistake"
                   value={s.jump_hotkey}
                   onPick={(v) => void pick("jump", v)}
                   openSignal={reopenFor("jump")}
-                  disabled={!s.inline_proofread}
+                  disabled={!s.inline_proofread || !s.jump_enabled}
                 />
               }
             />
@@ -361,6 +370,7 @@ const TONE: Record<Tone, string> = {
 function Row({
   title,
   desc,
+  info,
   status,
   error,
   control,
@@ -368,6 +378,8 @@ function Row({
 }: {
   title: string;
   desc: ReactNode;
+  /** The longer explanation, behind an info icon beside the title. */
+  info?: string;
   status: [Tone, string];
   error?: string | null;
   control?: ReactNode;
@@ -379,7 +391,10 @@ function Row({
       <div className="flex items-center gap-5">
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-            <span className="text-[15px] font-semibold text-sv-text">{title}</span>
+            <span className="inline-flex items-center gap-1.5 text-[15px] font-semibold text-sv-text">
+              {title}
+              {info && <Info label={title} text={info} />}
+            </span>
             <span className="inline-flex items-center gap-1.5 text-[12px] text-sv-muted">
               <span className={`h-1.5 w-1.5 rounded-full ${TONE[tone]}`} aria-hidden />
               {label}

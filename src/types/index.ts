@@ -256,6 +256,7 @@ export interface Settings {
   active_tts_voice: string | null; // Piper voice id for read-aloud; null = none selected
   paste_last_hotkey: string; // global hotkey that pastes the last dictation again
   jump_hotkey: string; // global hotkey that opens the suggestion card on the next underline
+  jump_enabled: boolean; // the jump key is registered at all
   tts_hotkey: string; // global hotkey that reads the current text selection aloud
   tts_enabled: boolean; // read-aloud on/off; when false the hotkey is unregistered
   onboarded: boolean; // true once the first-launch setup wizard has been completed/skipped

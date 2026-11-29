@@ -18,7 +18,7 @@ function register(kind: ShortcutKind, accelerator: string): Promise<void> {
   const s = useSettingsStore.getState().settings;
   if (kind === "hotkey") return setHotkey(accelerator);
   if (kind === "paste_last") return setPasteLastHotkey(accelerator);
-  if (kind === "jump") return setJumpHotkey(accelerator);
+  if (kind === "jump") return setJumpHotkey(accelerator, s.jump_enabled);
   return setTts(s.active_tts_voice ?? "", accelerator, s.tts_enabled);
 }
 
