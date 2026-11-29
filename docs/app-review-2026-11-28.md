@@ -36,7 +36,7 @@ Labels: ✅ = checked in code by Claude. 🔁 = Gemini found it too. 📜 = the 
   `system/inline_check.rs:240`. It is on right now on this PC. Other apps act as if a screen reader is running.
 - [x] **8. The fix card swallows keys in every app for up to 20 s** ✅ ✅
   `system/squiggle.rs:310-324`. D, F, 1-3, Enter and Esc are eaten system-wide while the Alt+Shift+G card is open, even after you click away or keep typing.
-- [ ] **9. Fix all can garble text on deletions ("um" removal) and insertions** ✅ 🔁
+- [x] **9. Fix all can garble text on deletions ("um" removal) and insertions** ✅ 🔁
   `system/inline_check.rs:1282, 1303-1318` (`wait_landed` passes before the keys land); `inline_check.rs:1264` + `range_for` (insertions skip the position check).
 - [ ] **10. The meeting AI agent (MCP) can lose or corrupt a meeting** ✅
   `mcp.rs:392-435`, `transcripts.rs:137-139`. Two saves at once overwrite each other, and both use the same temp file. `save_summary` overwrites the Overview with no undo.

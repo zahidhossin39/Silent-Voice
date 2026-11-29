@@ -529,6 +529,10 @@ fn watcher(app: AppHandle) {
                         let total = fixes.len();
                         let mut done = 0;
                         for f in fixes {
+                            crate::logging::log_info(
+                                "inline_check",
+                                &format!("fix all: {:?} -> {:?} at {}", f.expected, f.replacement, f.start),
+                            );
                             match apply_fix(&automation, f.start, f.end, &f.expected, &f.replacement) {
                                 Ok(()) => done += 1,
                                 Err(e) => {
@@ -1306,8 +1310,12 @@ fn apply_fix(
         if from == to && insert.is_empty() {
             return Ok(()); // suggestion equals the text
         }
-        let r = range_for(&doc, &chars, start + from, start + to)
-            .ok_or("could not build a verified range for the fix")?;
+        let r = if from == to {
+            insertion_point(&doc, &chars, start + from)
+        } else {
+            range_for(&doc, &chars, start + from, start + to)
+        }
+        .ok_or("could not build a verified range for the fix")?;
         let confirmed_ms = select_confirmed(&pattern, &doc, &r)?;
 
         let how = if insert.is_empty() {
@@ -1324,7 +1332,7 @@ fn apply_fix(
         // until the field shows the new text, or a following fix (Fix all)
         // would move the selection while these keys are still queued and
         // they would land in the wrong word ("teh" -> "tihe").
-        let landed_ms = wait_landed(&pattern, &chars[..start], replacement);
+        let landed_ms = wait_landed(&pattern, &landed_text(&chars, start, end, replacement));
         crate::logging::log_info(
             "inline_check",
             &format!(
@@ -1343,11 +1351,50 @@ fn apply_fix(
     }
 }
 
-/// Poll the field until the text before the fix is unchanged and the
-/// replacement follows it. Returns how long that took, or None after 500 ms.
-unsafe fn wait_landed(pattern: &IUIAutomationTextPattern, before: &[char], replacement: &str) -> Option<u128> {
+/// What the field must start with once a fix has landed: the text before it,
+/// the replacement, then up to 16 chars of what followed. The tail matters:
+/// without it a deletion ("um " -> "") is "seen" before its keys arrive, since
+/// the text before it was already there.
+fn landed_text(chars: &[char], start: usize, end: usize, replacement: &str) -> Vec<char> {
+    let tail = &chars[end.min(chars.len())..];
+    chars[..start]
+        .iter()
+        .copied()
+        .chain(replacement.chars())
+        .chain(tail.iter().copied().take(16))
+        .collect()
+}
+
+/// A collapsed range at char `pos`, for a pure insertion. An empty range
+/// can't be verified by its text, so check the char next to it instead
+/// (both chars of a CRLF), then collapse onto `pos`.
+fn insertion_point(doc: &IUIAutomationTextRange, chars: &[char], pos: usize) -> Option<IUIAutomationTextRange> {
+    let crlf_at = |i: usize| chars.get(i) == Some(&'\r') && chars.get(i + 1) == Some(&'\n');
+    let (r, at_end) = if pos > 0 {
+        let n = if pos >= 2 && crlf_at(pos - 2) { 2 } else { 1 };
+        (range_for(doc, chars, pos - n, pos)?, true)
+    } else if pos < chars.len() {
+        let n = if crlf_at(pos) { 2 } else { 1 };
+        (range_for(doc, chars, pos, pos + n)?, false)
+    } else {
+        return range_for(doc, chars, pos, pos); // empty field: nothing to check against
+    };
+    unsafe {
+        let anchor = r.Clone().ok()?;
+        let (moving, to) = if at_end {
+            (TextPatternRangeEndpoint_Start, TextPatternRangeEndpoint_End)
+        } else {
+            (TextPatternRangeEndpoint_End, TextPatternRangeEndpoint_Start)
+        };
+        r.MoveEndpointByRange(moving, &anchor, to).ok()?;
+    }
+    Some(r)
+}
+
+/// Poll the field until it starts with `want` (see `landed_text`). Returns how
+/// long that took, or None after 500 ms.
+unsafe fn wait_landed(pattern: &IUIAutomationTextPattern, want: &[char]) -> Option<u128> {
     let t0 = Instant::now();
-    let want: Vec<char> = before.iter().copied().chain(replacement.chars()).collect();
     loop {
         if let Some(doc) = checkable_range(pattern) {
             if let Ok(t) = doc.GetText(MAX_TEXT) {
@@ -1966,6 +2013,28 @@ mod verify_tests {
         assert_eq!((a, after_a.as_str(), b, end.as_str()), (Ok(()), "okay", Ok(()), "OK"));
     }
 
+}
+
+#[cfg(test)]
+mod landed_tests {
+    use super::landed_text;
+
+    fn want(text: &str, from: &str, to: &str) -> String {
+        let chars: Vec<char> = text.chars().collect();
+        let start = text[..text.find(from).unwrap()].chars().count();
+        landed_text(&chars, start, start + from.chars().count(), to).into_iter().collect()
+    }
+
+    #[test]
+    fn a_deletion_is_not_seen_before_the_text_after_it_moves_up() {
+        // Old check wanted only "" here, which the unchanged text already matched.
+        assert_eq!(want("um I has teh apple", "um ", ""), "I has teh apple");
+    }
+
+    #[test]
+    fn the_text_after_the_fix_is_checked_up_to_16_chars() {
+        assert_eq!(want("I has teh apple and a long tail here", "teh", "the"), "I has the apple and a lon");
+    }
 }
 
 #[cfg(test)]

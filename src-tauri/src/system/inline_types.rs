@@ -74,14 +74,20 @@ pub struct FixRequest {
 }
 
 /// What "Fix all" applies: the first suggestion of every grammar issue on
-/// screen, once per issue (a wrapped issue has several strips). Spelling is
-/// left out: its first suggestion is a guess ("paypal" -> "papal", "nam" ->
-/// "nag") that needs your eyes. Clarity rewrites are left out too: they
-/// change meaning-bearing wording and should be read one at a time.
+/// screen, once per issue (a wrapped issue has several strips). Spelling only
+/// when the fix is obvious (`obvious_spelling`): otherwise its first
+/// suggestion is a guess ("paypal" -> "papal", "nam" -> "nag") that needs your
+/// eyes. Clarity rewrites are left out: they change meaning-bearing wording
+/// and should be read one at a time.
 pub fn fixable(infos: &[SquiggleInfo]) -> Vec<FixRequest> {
     let mut out: Vec<FixRequest> = Vec::new();
     for s in infos {
-        if s.category != Category::Grammar || out.iter().any(|f| f.start == s.start && f.end == s.end) {
+        let take = match s.category {
+            Category::Grammar => true,
+            Category::Spelling => obvious_spelling(&s.expected, &s.suggestions),
+            Category::Clarity => false,
+        };
+        if !take || out.iter().any(|f| f.start == s.start && f.end == s.end) {
             continue;
         }
         if let Some(r) = s.suggestions.first() {
@@ -89,6 +95,25 @@ pub fn fixable(infos: &[SquiggleInfo]) -> Vec<FixRequest> {
         }
     }
     out
+}
+
+/// A spelling fix with no real choice: the only suggestion, or the first one
+/// is the word with two neighbouring letters swapped ("teh" -> "the"), the
+/// commonest typo. One added/dropped/changed letter is NOT enough: that's
+/// exactly how "paypal" -> "papal" happens.
+fn obvious_spelling(word: &str, suggestions: &[String]) -> bool {
+    let real: Vec<&String> = suggestions.iter().filter(|s| !s.trim().is_empty()).collect();
+    let Some(first) = real.first() else { return false };
+    if real.len() == 1 {
+        return true;
+    }
+    let a: Vec<char> = word.to_lowercase().chars().collect();
+    let b: Vec<char> = first.to_lowercase().chars().collect();
+    if a.len() != b.len() {
+        return false;
+    }
+    let diff: Vec<usize> = (0..a.len()).filter(|&i| a[i] != b[i]).collect();
+    diff.len() == 2 && diff[1] == diff[0] + 1 && a[diff[0]] == b[diff[1]] && a[diff[1]] == b[diff[0]]
 }
 
 /// Which apps the inline checker skips. Code editors, IDEs, terminals and
@@ -197,6 +222,19 @@ mod tests {
         ];
         let got: Vec<(usize, String)> = fixable(&infos).into_iter().map(|f| (f.start, f.replacement)).collect();
         assert_eq!(got, vec![(0, "the".into()), (30, String::new())]);
+    }
+
+    #[test]
+    fn fix_all_takes_obvious_spelling_only() {
+        let s = |w: &str, sugg: &[&str]| obvious_spelling(w, &sugg.iter().map(|x| x.to_string()).collect::<Vec<_>>());
+        assert!(s("teh", &["the", "tea", "ten"]), "swapped neighbours");
+        assert!(s("recieve", &["receive", "relieve"]), "swapped neighbours mid-word");
+        assert!(s("Teh", &["The", "Tea"]), "case doesn't matter");
+        assert!(s("colour", &["color"]), "the only suggestion");
+        assert!(!s("paypal", &["papal", "PayPal"]), "one letter dropped is a guess");
+        assert!(!s("nam", &["nag", "name"]), "one letter changed is a guess");
+        assert!(!s("abc", &["cba", "bca"]), "far swap is not a typo");
+        assert!(!s("teh", &[]), "nothing to apply");
     }
 
     #[test]

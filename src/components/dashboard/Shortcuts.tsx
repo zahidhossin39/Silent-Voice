@@ -213,7 +213,7 @@ export default function Shortcuts() {
             <Cell keys={["1", "2", "3"]} what="Use that suggestion" />
             <Cell keys={["Enter"]} what="Use the first suggestion" />
             <Cell keys={["D"]} what="Dismiss this underline" />
-            <Cell keys={["F"]} what="Fix all grammar issues" />
+            <Cell keys={["F"]} what="Fix all grammar issues and obvious typos" />
             <Cell keys={["Esc"]} what="Close the card" />
             <div aria-hidden className="hidden sm:block" />
           </div>
