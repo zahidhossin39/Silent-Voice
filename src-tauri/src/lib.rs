@@ -356,6 +356,23 @@ fn open_logs_folder() {
     crate::logging::reveal(&crate::logging::logs_folder());
 }
 
+/// Open a web page in the default browser (a provider's API-key page).
+/// https only, and no spaces or quotes, so nothing but a URL reaches the OS.
+#[tauri::command]
+fn open_url(url: String) -> Result<(), String> {
+    if !url.starts_with("https://") || url.chars().any(|c| c.is_whitespace() || c == '"' || c == '\'') {
+        return Err("Only https links can be opened.".into());
+    }
+    // rundll32 instead of `cmd /c start`: cmd would treat & in a URL as a command separator.
+    #[cfg(windows)]
+    let r = std::process::Command::new("rundll32").args(["url.dll,FileProtocolHandler", &url]).spawn();
+    #[cfg(target_os = "macos")]
+    let r = std::process::Command::new("open").arg(&url).spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let r = std::process::Command::new("xdg-open").arg(&url).spawn();
+    r.map(|_| ()).map_err(|e| format!("Could not open the browser: {e}"))
+}
+
 fn diagnostics_header(state: &AppState) -> String {
     let hw = hardware::detect();
     let (model, source, lang, gpu, hp, threads, mode) = state
@@ -1949,6 +1966,7 @@ pub fn run() {
             copy_diagnostics,
             export_logs,
             open_logs_folder,
+            open_url,
             list_input_devices,
             start_mic_probe,
             stop_mic_probe,

@@ -309,6 +309,15 @@ export async function openLogsFolder(): Promise<void> {
   await invoke("open_logs_folder").catch((e) => console.warn("open_logs_folder failed", e));
 }
 
+/** Open a web page in the default browser (https only). In the browser preview, a new tab. */
+export async function openUrl(url: string): Promise<void> {
+  if (!isTauri()) {
+    window.open(url, "_blank", "noopener,noreferrer");
+    return;
+  }
+  await invoke("open_url", { url }).catch((e) => console.warn("open_url failed", e));
+}
+
 // Manual record → transcribe (returns the text, does NOT paste). Used by the
 // onboarding self-test.
 export async function startRecording(device: string | null): Promise<void> {
