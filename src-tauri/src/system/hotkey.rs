@@ -333,7 +333,7 @@ pub fn start_capture(app: &AppHandle) {
             report_error(
                 app,
                 "stt",
-                "No speech model selected yet — open the Model Store and download one to start dictating.",
+                "No voice model is selected. Open the Model Store and select (or download) one to start dictating.",
             );
             return;
         }

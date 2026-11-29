@@ -135,7 +135,10 @@ export function useRuntimeSync() {
     const sttProvider = sttCloudProviderId
       ? providers.find((p) => p.id === sttCloudProviderId && p.uses.includes("stt"))
       : undefined;
-    if (!model && !sttProvider) return;
+    // Before saved settings load, an empty model means "not known yet", so
+    // don't push it. After that it means the user unselected the model, and
+    // Rust must hear it or it keeps dictating with the old one.
+    if (!model && !sttProvider && !useSettingsStore.persist.hasHydrated()) return;
     updateRuntimeConfig(
       model,
       language,

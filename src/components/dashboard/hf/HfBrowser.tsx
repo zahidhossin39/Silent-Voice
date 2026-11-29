@@ -604,6 +604,8 @@ function SttRow({
 
   const selectStt = (id: string) =>
     setSettings({ active_stt_model: id, stt_cloud_provider_id: null });
+  // No voice model: dictation then says to pick one instead of recording.
+  const unselectStt = () => setSettings({ active_stt_model: "" });
 
   const level = fitForRamGb(model.ram_mb / 1024, hardware);
   const downloadedSet = useModelStore((s) => s.downloaded);
@@ -733,7 +735,11 @@ function SttRow({
               </div>
             ) : downloaded ? (
               <div className="flex items-center gap-2">
-                {!isActive && (
+                {isActive ? (
+                  <button onClick={unselectStt} title="Stop using this model for dictation" className={ROW_ACTION_PRIMARY}>
+                    Unselect
+                  </button>
+                ) : (
                   <button onClick={() => selectStt(model.id)} className={ROW_ACTION_PRIMARY}>
                     Select
                   </button>
@@ -1320,7 +1326,18 @@ function HfDetail({ details, hardware, track }: { details: HfModelDetails; hardw
                     <div className="flex flex-col items-end gap-1">
                       <div className="flex items-center gap-3">
                         {isActive ? (
-                          <span className="text-xs font-medium text-sv-good">In use</span>
+                          <>
+                            <span className="text-xs font-medium text-sv-good">In use</span>
+                            {track === "stt" && (
+                              <button
+                                onClick={() => setSettings({ active_stt_model: "" })}
+                                title="Stop using this model for dictation"
+                                className="rounded-lg border border-sv-border bg-sv-surface-2 px-3 py-1.5 text-xs font-medium text-sv-text transition-colors duration-75 hover:border-sv-accent hover:text-sv-accent"
+                              >
+                                Unselect
+                              </button>
+                            )}
+                          </>
                         ) : (
                           track === "stt" ? (
                             <button onClick={() => selectStt(mId)} className="rounded-lg border border-sv-border bg-sv-surface-2 px-3 py-1.5 text-xs font-medium text-sv-text transition-colors duration-75 hover:border-sv-accent hover:text-sv-accent">
