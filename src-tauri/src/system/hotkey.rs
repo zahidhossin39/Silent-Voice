@@ -339,12 +339,12 @@ pub fn start_capture(app: &AppHandle) {
         }
     }
 
-    // Remember which app the user is dictating into (per-app profiles), and the
-    // exact window, so the paste path can detect focus theft mid-processing.
-    if let Some(exe) = foreground::foreground_app() {
-        if let Ok(mut a) = state.active_app.lock() {
-            *a = exe;
-        }
+    // Remember which app the user is dictating into (per-app profiles). The
+    // window itself is taken at release, into this dictation's Target.
+    // Always overwritten: an unreadable app must not leave the last
+    // dictation's app behind (Target::capture then asks again at release).
+    if let Ok(mut a) = state.active_app.lock() {
+        *a = foreground::foreground_app().unwrap_or_default();
     }
 
     let (device, chunk_cfg) = match state.config.lock() {
@@ -732,10 +732,32 @@ pub fn on_released(app: &AppHandle, shortcut: &Shortcut) {
     });
 }
 
+/// Where one dictation pastes: the window and app in front when its key was
+/// released. Each dictation carries its own copy, because a second dictation
+/// started while the first is still transcribing would overwrite a shared one
+/// and the first would paste into the second's window (review #6).
+pub struct Target {
+    /// Raw HWND (as isize). 0 = unknown, and the window checks fail open.
+    pub hwnd: isize,
+    /// Exe basename, for per-app profiles and the Progress page.
+    pub app: String,
+}
+
+impl Target {
+    fn capture(app: &AppHandle) -> Self {
+        let pressed_in = app.state::<AppState>().active_app.lock().map(|a| a.clone()).unwrap_or_default();
+        Target {
+            hwnd: foreground::foreground_hwnd(),
+            app: if pressed_in.is_empty() { foreground::foreground_app().unwrap_or_default() } else { pressed_in },
+        }
+    }
+}
+
 /// Stop the active recording (if any), then run the full pipeline.
 fn finalize_recording(app: AppHandle) {
+    // Before the spawn: taken at release, not whenever the task first runs.
+    let target = Target::capture(&app);
     tauri::async_runtime::spawn(async move {
-        app.state::<AppState>().target_hwnd.store(foreground::foreground_hwnd(), std::sync::atomic::Ordering::Relaxed);
         let started = std::time::Instant::now();
 
         let recorder: Option<Recorder> = {
@@ -774,7 +796,7 @@ fn finalize_recording(app: AppHandle) {
         // the two pastes can land out of order.
         static PIPELINE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
         let _turn = PIPELINE.lock().await;
-        process_audio_pipeline(app, samples, prefix, started).await;
+        process_audio_pipeline(app, samples, prefix, started, target).await;
     });
 }
 
@@ -913,9 +935,10 @@ pub async fn process_audio_pipeline(
     samples: Vec<f32>,
     (chunks, tail_start): (Vec<String>, usize),
     started: std::time::Instant,
+    target: Target,
 ) {
     // For the Progress page: the app being dictated into, and how long the key was held.
-    let target_app = foreground::foreground_app();
+    let target_app = Some(target.app.clone()).filter(|a| !a.is_empty());
     let speak_ms = Some(samples.len() as i64 * 1000 / crate::audio::capture::WHISPER_SAMPLE_RATE as i64);
     // Read runtime config (STT model, language, active AI mode).
     let (
@@ -982,12 +1005,7 @@ pub async fn process_audio_pipeline(
     // Per-app profile override: if the app that was focused when recording
     // started matches a profile rule, that profile's mode wins.
     {
-        let state = app.state::<AppState>();
-        let active_app = state
-            .active_app
-            .lock()
-            .map(|a| a.clone())
-            .unwrap_or_default();
+        let active_app = target.app.to_lowercase();
         if !active_app.is_empty() {
             if let Some(p) = app_profiles.iter().find(|p| {
                 let m = p.app_match.trim().to_lowercase();
@@ -1241,10 +1259,7 @@ pub async fn process_audio_pipeline(
         // when recording started (focus can be stolen mid-processing). Either
         // way, leave the text on the clipboard so the user can paste it and say
         // why. Both fail OPEN — if detection can't run, a normal paste proceeds.
-        let target_hwnd = app
-            .state::<AppState>()
-            .target_hwnd
-            .load(std::sync::atomic::Ordering::Relaxed);
+        let target_hwnd = target.hwnd;
         let mut current_hwnd = foreground::foreground_hwnd();
         // Focus moved while we were processing: bring the original window back
         // first (Wispr does the same). Only if that fails do we fall back to
@@ -1312,8 +1327,7 @@ pub async fn process_audio_pipeline(
     // "… press enter": only when the text really landed (or there was none),
     // never into a window that changed or a password field.
     let safe_target = || {
-        let target = app.state::<AppState>().target_hwnd.load(std::sync::atomic::Ordering::Relaxed);
-        foreground::foreground_hwnd() == target && !crate::system::secure_field::focused_is_password()
+        foreground::foreground_hwnd() == target.hwnd && !crate::system::secure_field::focused_is_password()
     };
     if press_enter && (pasted_ok || (processed_text.is_empty() && safe_target())) {
         tokio::time::sleep(Duration::from_millis(120)).await;

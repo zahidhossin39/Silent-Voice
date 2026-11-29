@@ -226,12 +226,10 @@ pub struct AppState {
     pub pill_activity_gen: AtomicU64,
     /// Double-tap hotkey lock state.
     pub tap: Mutex<TapState>,
-    /// Exe basename of the app focused when recording started (per-app profiles).
+    /// Exe basename of the app focused when the key went down. Only read when
+    /// that recording stops, into its own `Target` (see hotkey.rs): the next
+    /// press overwrites this, so a dictation still processing must not read it.
     pub active_app: Mutex<String>,
-    /// Raw HWND (as isize) of the window focused when recording started, so the
-    /// paste path can refuse to type into a different window if focus was
-    /// stolen mid-processing. 0 = unknown.
-    pub target_hwnd: std::sync::atomic::AtomicIsize,
     /// Read-aloud playback state (see system/tts.rs).
     pub tts: system::tts::TtsState,
     pub download_cancels: Mutex<std::collections::HashMap<String, Arc<downloader::DownloadStopFlag>>>,

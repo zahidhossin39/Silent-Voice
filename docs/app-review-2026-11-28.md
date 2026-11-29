@@ -30,7 +30,7 @@ Labels: ✅ = checked in code by Claude. 🔁 = Gemini found it too. 📜 = the 
   `src-tauri/src/lib.rs:640-648`, `Home.tsx:150-153`, `useRuntimeSync.ts:154`. The old key is removed first, the new one fails, and nothing rolls back. Home shows no error.
 - [x] **5. A deleted cloud provider keeps getting your audio** ✅ (2 reviewers) ✅
   `stores/settingsStore.ts:246`, `hooks/useRuntimeSync.ts:134-137`. With no local model set, the backend is never told to stop using the deleted provider's URL and key.
-- [ ] **6. Two dictations close together: the first pastes into the wrong window** ✅ 🔁
+- [x] **6. Two dictations close together: the first pastes into the wrong window** ✅ 🔁 ✅
   `system/hotkey.rs:738, 1244-1257, 1315`. `target_hwnd` (and `active_app`) are one shared value that the second dictation overwrites.
 - [ ] **7. The Windows "screen reader is on" flag stays on after a crash** ✅
   `system/inline_check.rs:240`. It is on right now on this PC. Other apps act as if a screen reader is running.
