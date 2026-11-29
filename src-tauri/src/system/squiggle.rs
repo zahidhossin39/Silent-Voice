@@ -31,13 +31,12 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_NOREPEAT, MOD_SHIFT,
-    VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE, VK_LWIN, VK_MENU, VK_RETURN, VK_RWIN,
+    GetAsyncKeyState, VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE, VK_LWIN, VK_MENU, VK_RETURN, VK_RWIN,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, SetWindowsHookExW, GetMessageW, WH_MOUSE_LL, WM_MOUSEWHEEL,
     WM_MOUSEHWHEEL, WM_HOTKEY, WH_KEYBOARD_LL, KBDLLHOOKSTRUCT, UnhookWindowsHookEx,
-    WM_KEYDOWN, WM_SYSKEYDOWN,
+    WM_KEYDOWN, WM_SYSKEYDOWN, MSLLHOOKSTRUCT,
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos, PeekMessageW,
     RegisterClassW, SetWindowPos, ShowWindow, TranslateMessage, UpdateLayeredWindow,
     HWND_TOPMOST, MA_NOACTIVATE, MSG, PM_REMOVE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
@@ -240,11 +239,29 @@ const KEY_HINT_H: i32 = 26;
 /// Explanation line width in chars (15 px Segoe UI fits ~42 in the card).
 const SUB_CHARS: usize = 42;
 
-/// Hotkey id of the jump key (Alt+Shift+G), registered for the overlay
-/// thread's lifetime. The card keys are ids 10-16 (see `card_key_id`).
+/// Id of the jump key (default Alt+Shift+G; lib.rs owns the shortcut and
+/// calls request_jump). The card keys are ids 10-16 (see `card_key_id`).
 const HK_JUMP: i32 = 1;
 /// The card key the keyboard hook caught last (10-16), or -1.
 static PENDING_KEY: AtomicI32 = AtomicI32::new(-1);
+/// Set by the jump shortcut's handler; the overlay loop opens the card.
+static PENDING_JUMP: AtomicBool = AtomicBool::new(false);
+/// Set when the user types something else or clicks outside a keyboard card:
+/// the overlay loop then closes it, so its keys stop being taken system-wide.
+static CLOSE_CARD: AtomicBool = AtomicBool::new(false);
+/// Screen point of the last mouse click while a keyboard card was open,
+/// packed as (x << 32) | (y as u32); i64::MIN = none.
+static CARD_CLICK: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(i64::MIN);
+
+/// Shift, Ctrl, Alt, Win and the lock keys: pressing one alone is not typing.
+fn is_modifier(vk: u32) -> bool {
+    matches!(vk, 0x10..=0x12 | 0xA0..=0xA5 | 0x5B | 0x5C | 0x14 | 0x90 | 0x91)
+}
+
+/// The jump shortcut was pressed (called from lib.rs's shortcut handler).
+pub fn request_jump() {
+    PENDING_JUMP.store(true, Ordering::Relaxed);
+}
 /// Bumped each time card keys turn on, so an older hook thread knows to quit.
 static KB_GEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
@@ -311,13 +328,19 @@ unsafe extern "system" fn card_key_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LR
     if code >= 0 && KEYBOARD.load(Ordering::Relaxed) {
         let kb = &*(lp.0 as *const KBDLLHOOKSTRUCT);
         let held = |vk: VIRTUAL_KEY| GetAsyncKeyState(vk.0 as i32) as u16 & 0x8000 != 0;
+        let chord = held(VK_CONTROL) || held(VK_MENU) || held(VK_LWIN) || held(VK_RWIN);
         if let Some(id) = card_key_id(kb.vkCode) {
-            if !(held(VK_CONTROL) || held(VK_MENU) || held(VK_LWIN) || held(VK_RWIN)) {
+            if !chord {
                 if matches!(wp.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN) {
                     PENDING_KEY.store(id, Ordering::Relaxed);
                 }
                 return LRESULT(1); // swallow the down and the up
             }
+        } else if !chord && !is_modifier(kb.vkCode) && matches!(wp.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN) {
+            // The user went on typing: they are done with the card. Let the
+            // key through and close the card so its keys stop being eaten
+            // (review #8). Chords pass untouched (the jump key cycles cards).
+            CLOSE_CARD.store(true, Ordering::Relaxed);
         }
     }
     CallNextHookEx(None, code, wp, lp)
@@ -755,6 +778,12 @@ fn scrolling_now() -> bool {
 unsafe extern "system" fn mouse_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if code >= 0 {
         let msg = wp.0 as u32;
+        // A click while a keyboard card is open: the loop closes the card
+        // unless the click was on the card itself.
+        if KEYBOARD.load(Ordering::Relaxed) && matches!(msg, 0x0201 | 0x0204 | 0x0207) {
+            let pt = (*(lp.0 as *const MSLLHOOKSTRUCT)).pt;
+            CARD_CLICK.store(((pt.x as i64) << 32) | (pt.y as u32 as i64), Ordering::Relaxed);
+        }
         if msg == WM_MOUSEWHEEL || msg == WM_MOUSEHWHEEL {
             LAST_WHEEL_MS.store(now_ms(), Ordering::Relaxed);
             let h = OVERLAY_HWND.load(Ordering::Relaxed);
@@ -877,13 +906,11 @@ fn run(rx: &Receiver<Vec<SquiggleInfo>>, action_tx: &Sender<OverlayAction>) {
 
         OVERLAY_HWND.store(overlay_hwnd.0 as isize, Ordering::Relaxed);
 
-        // Alt+Shift+G opens the card on the next issue. `run` restarts on
-        // a panic on this same thread, so drop any earlier registration first.
-        let _ = UnregisterHotKey(HWND::default(), HK_JUMP);
-        if let Err(e) = RegisterHotKey(HWND::default(), HK_JUMP, MOD_ALT | MOD_SHIFT | MOD_NOREPEAT, b'G' as u32) {
-            crate::logging::log_error("squiggle", &format!("Alt+Shift+G is taken by another app: {e}"));
-        }
+        // The jump key (default Alt+Shift+G) is a normal changeable global
+        // shortcut now (lib.rs); its handler calls request_jump().
         let mut keyboard_since = Instant::now();
+        // The window in front when the keyboard card opened.
+        let mut card_window: isize = 0;
 
         let mut overlay = Overlay {
             hwnd: overlay_hwnd,
@@ -968,13 +995,17 @@ fn run(rx: &Receiver<Vec<SquiggleInfo>>, action_tx: &Sender<OverlayAction>) {
             if card_key >= 0 {
                 hotkeys.push(card_key);
             }
+            if PENDING_JUMP.swap(false, Ordering::Relaxed) {
+                hotkeys.push(HK_JUMP);
+            }
             for id in hotkeys {
                 let keyboard_card = popup.shown && KEYBOARD.load(Ordering::Relaxed);
                 match id {
-                    HK_JUMP if super::key_capture::intercept("Alt+Shift+G") => {}
                     HK_JUMP => {
                         let order = issue_order(&infos);
                         if order.is_empty() {
+                            // Logged so "the key does nothing" has an answer.
+                            crate::logging::log_info("squiggle", "jump key: no underlined mistake in this box");
                             continue;
                         }
                         let next = if keyboard_card {
@@ -990,10 +1021,13 @@ fn run(rx: &Receiver<Vec<SquiggleInfo>>, action_tx: &Sender<OverlayAction>) {
                             hide_popup(&mut popup);
                         }
                         set_keyboard_keys(true); // before show_popup: the card is taller with the hint
+                        CLOSE_CARD.store(false, Ordering::Relaxed);
+                        CARD_CLICK.store(i64::MIN, Ordering::Relaxed);
                         show_popup(&mut popup, &infos, order[next]);
                         hover_since = None;
                         outside_since = None;
                         keyboard_since = Instant::now();
+                        card_window = crate::system::foreground::foreground_hwnd();
                     }
                     10..=12 if keyboard_card => CLICKED_ROW.store(id - 10, Ordering::Relaxed),
                     13 if keyboard_card => CLICKED_ROW.store(0, Ordering::Relaxed),
@@ -1008,9 +1042,23 @@ fn run(rx: &Receiver<Vec<SquiggleInfo>>, action_tx: &Sender<OverlayAction>) {
                     _ => {}
                 }
             }
-            // A forgotten keyboard card must not hold those keys forever.
-            if KEYBOARD.load(Ordering::Relaxed) && keyboard_since.elapsed() > Duration::from_secs(20) {
-                hide_popup(&mut popup);
+            // A keyboard card takes D, F, 1-3, Enter and Esc from every app,
+            // so close it the moment the user is done with it (review #8):
+            // they typed something else, clicked outside it, or switched
+            // windows. The 20 s limit is the backstop.
+            if KEYBOARD.load(Ordering::Relaxed) {
+                let click = CARD_CLICK.swap(i64::MIN, Ordering::Relaxed);
+                let clicked_outside = click != i64::MIN && {
+                    let (x, y) = ((click >> 32) as i32, click as i32);
+                    let r = popup.rect;
+                    !(x >= r.left && x < r.right && y >= r.top && y < r.bottom)
+                };
+                let typed = CLOSE_CARD.swap(false, Ordering::Relaxed);
+                let switched = card_window != 0 && crate::system::foreground::foreground_hwnd() != card_window;
+                if typed || clicked_outside || switched || keyboard_since.elapsed() > Duration::from_secs(20) {
+                    hide_popup(&mut popup);
+                    hover_since = None;
+                }
             }
 
             // Suggestion click?

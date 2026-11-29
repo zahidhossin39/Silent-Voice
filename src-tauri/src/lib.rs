@@ -37,6 +37,8 @@ pub struct RuntimeConfig {
     pub hotkey: String,
     /// Pastes the last dictation again (Settings > Dictation > Advanced).
     pub paste_last_hotkey: String,
+    /// Opens the suggestion card on the next underline (Shortcuts page).
+    pub jump_hotkey: String,
     // When false, whisper.cpp gets `-ng` (force CPU). When true, the sidecar
     // uses its GPU backend if the bundled binary was built with one.
     pub use_gpu: bool,
@@ -141,6 +143,7 @@ impl Default for RuntimeConfig {
             audio_device: None,
             hotkey: "Ctrl+Shift+Space".into(),
             paste_last_hotkey: "Alt+Shift+Z".into(),
+            jump_hotkey: "Alt+Shift+G".into(),
             use_gpu: false,
             vocabulary: String::new(),
             use_vocabulary: true,
@@ -706,7 +709,7 @@ fn picker_took(app: &AppHandle, shortcut: &Shortcut, state: ShortcutState) -> bo
     // Report the key by the name the page uses (the saved setting string).
     let name = app.try_state::<AppState>().and_then(|s| {
         let c = s.config.lock().ok()?;
-        let found = [&c.hotkey, &c.paste_last_hotkey, &c.tts_hotkey]
+        let found = [&c.hotkey, &c.paste_last_hotkey, &c.tts_hotkey, &c.jump_hotkey]
             .into_iter()
             .find(|h| Shortcut::from_str(h).map_or(false, |s| s == *shortcut))
             .cloned();
@@ -752,6 +755,32 @@ fn set_paste_last_hotkey(app: AppHandle, state: State<AppState>, accelerator: St
         return Err(format!("Could not use '{accelerator}' ({e}) — keeping '{prev}'."));
     }
     state.config.lock().map_err(|e| e.to_string())?.paste_last_hotkey = accelerator;
+    Ok(())
+}
+
+/// Change the "jump to the next mistake" key. Same rule as push-to-talk: the
+/// new key is registered before the old one is dropped, so a refused key
+/// leaves the old one working.
+#[tauri::command]
+fn set_jump_hotkey(app: AppHandle, state: State<AppState>, accelerator: String) -> Result<(), String> {
+    let prev = state.config.lock().map_err(|e| e.to_string())?.jump_hotkey.clone();
+    let new = Shortcut::from_str(&accelerator)
+        .map_err(|_| format!("'{accelerator}' isn't a key combination Silent Voice can use."))?;
+    let gs = app.global_shortcut();
+    if prev == accelerator && gs.is_registered(new) {
+        return Ok(());
+    }
+    if let Err(e) = gs.register(new) {
+        crate::logging::log_error("hotkey", &format!("could not register jump key '{accelerator}': {e}"));
+        let keep = if prev == accelerator { String::new() } else { format!(" Still using {prev}.") };
+        return Err(format!("{accelerator} is already used by Windows or another app.{keep}"));
+    }
+    if prev != accelerator {
+        if let Ok(s) = Shortcut::from_str(&prev) {
+            let _ = gs.unregister(s);
+        }
+    }
+    state.config.lock().map_err(|e| e.to_string())?.jump_hotkey = accelerator;
     Ok(())
 }
 
@@ -1691,9 +1720,18 @@ pub fn run() {
                         .try_state::<AppState>()
                         .and_then(|s| s.config.lock().ok().map(|c| c.paste_last_hotkey.clone()))
                         .unwrap_or_default();
+                    let jump = app
+                        .try_state::<AppState>()
+                        .and_then(|s| s.config.lock().ok().map(|c| c.jump_hotkey.clone()))
+                        .unwrap_or_default();
                     if Shortcut::from_str(&paste_last).map_or(false, |s| s == *shortcut) {
                         if let ShortcutState::Pressed = event.state() {
                             hotkey::paste_last();
+                        }
+                    } else if Shortcut::from_str(&jump).map_or(false, |s| s == *shortcut) {
+                        #[cfg(windows)]
+                        if let ShortcutState::Pressed = event.state() {
+                            system::squiggle::request_jump();
                         }
                     } else if hotkey::is_cancel_key(app, shortcut) {
                         if let ShortcutState::Pressed = event.state() {
@@ -1827,6 +1865,11 @@ pub fn run() {
             }
             // Skipped quietly if another app already owns Alt+Shift+Z.
             if let Ok(s) = Shortcut::from_str(&defaults.paste_last_hotkey) {
+                let _ = app.global_shortcut().register(s);
+            }
+            // The underline jump key; the page re-syncs the saved choice.
+            #[cfg(windows)]
+            if let Ok(s) = Shortcut::from_str(&defaults.jump_hotkey) {
                 let _ = app.global_shortcut().register(s);
             }
             if defaults.tts_enabled {
@@ -1982,6 +2025,7 @@ pub fn run() {
             inline_fix,
             set_hotkey,
             set_paste_last_hotkey,
+            set_jump_hotkey,
             preview_dictation_sound,
             set_tts,
             tts_read_selection,

@@ -110,6 +110,7 @@ export const DEFAULT_SETTINGS: Settings = {
   dictation_sound: "chorus",
   active_tts_voice: null,
   paste_last_hotkey: "Alt+Shift+Z",
+  jump_hotkey: "Alt+Shift+G",
   tts_hotkey: "Ctrl+Alt+S",
   tts_enabled: true,
   onboarded: false,
@@ -322,6 +323,9 @@ export const useSettingsStore = create<SettingsState>()(
         }
         if (!isValidAccelerator(mergedSettings.paste_last_hotkey)) {
           mergedSettings.paste_last_hotkey = DEFAULT_SETTINGS.paste_last_hotkey;
+        }
+        if (!isValidAccelerator(mergedSettings.jump_hotkey)) {
+          mergedSettings.jump_hotkey = DEFAULT_SETTINGS.jump_hotkey;
         }
         if (!isValidAccelerator(mergedSettings.tts_hotkey)) {
           mergedSettings.tts_hotkey = DEFAULT_SETTINGS.tts_hotkey;

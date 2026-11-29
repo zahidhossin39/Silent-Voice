@@ -436,6 +436,12 @@ export async function setPasteLastHotkey(accelerator: string): Promise<void> {
   await invoke<void>("set_paste_last_hotkey", { accelerator });
 }
 
+/** The underline jump key (default Alt+Shift+G). Rejects when it can't be registered; the old key keeps working. */
+export async function setJumpHotkey(accelerator: string): Promise<void> {
+  if (!isTauri()) return;
+  await invoke<void>("set_jump_hotkey", { accelerator });
+}
+
 /** Rejects when the hotkey can't be registered; the voice is stored anyway. */
 export async function setTts(voiceId: string, hotkey: string, enabled: boolean): Promise<void> {
   if (!isTauri()) return;

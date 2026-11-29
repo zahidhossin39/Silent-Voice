@@ -34,7 +34,7 @@ Labels: ✅ = checked in code by Claude. 🔁 = Gemini found it too. 📜 = the 
   `system/hotkey.rs:738, 1244-1257, 1315`. `target_hwnd` (and `active_app`) are one shared value that the second dictation overwrites.
 - [x] **7. The Windows "screen reader is on" flag stays on after a crash** ✅ ✅
   `system/inline_check.rs:240`. It is on right now on this PC. Other apps act as if a screen reader is running.
-- [ ] **8. The fix card swallows keys in every app for up to 20 s** ✅
+- [x] **8. The fix card swallows keys in every app for up to 20 s** ✅ ✅
   `system/squiggle.rs:310-324`. D, F, 1-3, Enter and Esc are eaten system-wide while the Alt+Shift+G card is open, even after you click away or keep typing.
 - [ ] **9. Fix all can garble text on deletions ("um" removal) and insertions** ✅ 🔁
   `system/inline_check.rs:1282, 1303-1318` (`wait_landed` passes before the keys land); `inline_check.rs:1264` + `range_for` (insertions skip the position check).

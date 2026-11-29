@@ -9,7 +9,6 @@ import { DEFAULT_SETTINGS, useSettingsStore } from "../../stores/settingsStore";
 import { applyShortcut, useHotkeyStore, type ShortcutKind } from "../../stores/hotkeyStore";
 import { listenEvent, logUi, startKeyCapture, stopKeyCapture } from "../../services/tauriBridge";
 
-const JUMP_KEY = "Alt+Shift+G";
 const SUGGESTED = ["F9", "PageUp", "Alt+Space"];
 
 type Tone = "good" | "off" | "bad" | "warn";
@@ -27,11 +26,13 @@ export default function Shortcuts() {
     hotkey: "Push-to-talk",
     paste_last: "Paste last dictation",
     tts: "Read selected text aloud",
+    jump: "Jump to the next mistake",
   };
   const current: Record<ShortcutKind, string> = {
     hotkey: s.hotkey,
     paste_last: s.paste_last_hotkey,
     tts: s.tts_hotkey,
+    jump: s.jump_hotkey,
   };
 
   const pick = async (kind: ShortcutKind, accel: string) => {
@@ -39,9 +40,9 @@ export default function Shortcuts() {
     const keep = current[kind];
     const taken =
       (Object.keys(current) as ShortcutKind[]).find((k) => k !== kind && current[k] === accel) ??
-      (accel === JUMP_KEY ? "jump" : accel === "Escape" ? "esc" : null);
+      (accel === "Escape" ? "esc" : null);
     if (taken) {
-      const what = taken === "jump" ? "Jump to the next mistake" : taken === "esc" ? "Cancel a dictation" : NAMES[taken as ShortcutKind];
+      const what = taken === "esc" ? "Cancel a dictation" : NAMES[taken as ShortcutKind];
       void logUi("shortcuts", `refused ${accel} for ${kind}: already Silent Voice's "${what}"`);
       setProblem({ kind, accel, reason: "ours", what, keep });
       return;
@@ -61,6 +62,7 @@ export default function Shortcuts() {
     hotkey: DEFAULT_SETTINGS.hotkey,
     paste_last: DEFAULT_SETTINGS.paste_last_hotkey,
     tts: DEFAULT_SETTINGS.tts_hotkey,
+    jump: DEFAULT_SETTINGS.jump_hotkey,
   };
   const changed = (Object.keys(defaults) as ShortcutKind[]).filter((k) => current[k] !== defaults[k]);
   const resetAll = async () => {
@@ -182,9 +184,18 @@ export default function Shortcuts() {
           <Group>
             <Row
               title="Jump to the next mistake"
-              desc="Opens the suggestion card on the next underline in the box you're typing in."
-              status={s.inline_proofread ? ["good", "Active"] : ["off", "Off"]}
-              keys={<Keycaps value={JUMP_KEY} />}
+              desc="When the box you're typing in has an underlined mistake, this opens the suggestion card on it. Does nothing if there's no underline."
+              status={statusFor("jump", s.inline_proofread)}
+              error={s.inline_proofread ? errorFor("jump") : undefined}
+              keys={
+                <KeyCapture
+                  label="Jump to the next mistake"
+                  value={s.jump_hotkey}
+                  onPick={(v) => void pick("jump", v)}
+                  openSignal={reopenFor("jump")}
+                  disabled={!s.inline_proofread}
+                />
+              }
             />
           </Group>
 
@@ -579,7 +590,7 @@ function KeyCapture({
           setRecording((r) => !r);
         }}
         // Changeable keys sit in a framed button with a pencil; built-in keys
-        // (Esc, Alt+Shift+G) are bare keycaps, so the difference reads at a glance.
+        // (Esc) are bare keycaps, so the difference reads at a glance.
         className={`group flex min-h-11 items-center gap-2.5 rounded-xl border py-1.5 pl-2 pr-2.5 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sv-accent disabled:cursor-not-allowed disabled:opacity-60 ${
           recording
             ? "border-sv-accent bg-sv-accent/10 ring-2 ring-sv-accent/25"
