@@ -30,6 +30,11 @@ export const PenIcon = () => (
     <path d="M4 20h4L19 9l-4-4L4 16v4zM13.5 6.5l4 4" />
   </Svg>
 );
+export const SpellCheckIcon = () => (
+  <Svg>
+    <path d="M4 6.5h11M4 11h8M4 15.5h5M13 17.5l2.5 2.5 5-5.5" />
+  </Svg>
+);
 export const SpeakerIcon = () => (
   <Svg>
     <path d="M4 9.5v5h3.5L12 18V6L7.5 9.5H4zM15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11" />

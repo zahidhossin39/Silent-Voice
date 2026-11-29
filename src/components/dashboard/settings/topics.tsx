@@ -1,12 +1,13 @@
 import type { ReactNode } from "react";
 import type { SettingDef } from "./catalog";
-import { BookIcon, MicIcon, MonitorIcon, PenIcon, SpeakerIcon } from "./icons";
+import { BookIcon, MicIcon, MonitorIcon, PenIcon, SpeakerIcon, SpellCheckIcon } from "./icons";
 
-export type TopicId = "dictation" | "writing" | "readaloud" | "words" | "system";
+export type TopicId = "dictation" | "grammar" | "writing" | "readaloud" | "words" | "system";
 
 export const TOPICS: { id: TopicId; label: string; blurb: string; Icon: () => ReactNode }[] = [
   { id: "dictation", label: "Dictation", blurb: "Your hotkey, microphone and language", Icon: MicIcon },
-  { id: "writing", label: "Writing help", blurb: "Spelling, grammar and writing styles", Icon: PenIcon },
+  { id: "grammar", label: "Grammar checker", blurb: "Underlines spelling and grammar mistakes as you type, in any app", Icon: SpellCheckIcon },
+  { id: "writing", label: "Writing help", blurb: "Fix dictated text before it pastes, and a writing style per app", Icon: PenIcon },
   { id: "readaloud", label: "Read aloud", blurb: "Hear selected text spoken", Icon: SpeakerIcon },
   { id: "words", label: "Words", blurb: "Names, jargon and shortcuts", Icon: BookIcon },
   { id: "system", label: "System", blurb: "Startup, updates, memory and graphics card", Icon: MonitorIcon },

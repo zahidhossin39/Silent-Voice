@@ -18,6 +18,7 @@ import { GhostButton, IconButton, Segmented, Slider, Toggle, inputCls } from "./
 import { ArrowIcon, PlayIcon, PlusIcon, XIcon } from "./icons";
 import { CoeditControl, GectorControl } from "./downloads";
 import { useHardwareInfo } from "../../../hooks/useHardwareInfo";
+import { activeCloudStt, cloudSttEnglishOnly } from "../../../services/cloudStt";
 
 export interface Ctx {
   s: Settings;
@@ -187,13 +188,13 @@ export const SETTINGS: SettingDef[] = [
     render: (c) => <CloudSourceSelect c={c} />,
   },
 
-  // ── Writing help ─────────────────────────────────────────────────────────
+  // ── Grammar checker (underlines as you type) ────────────────────────────
   {
     id: "proofread",
-    topic: "writing",
+    topic: "grammar",
     tier: "basic",
     label: UNDERLINES,
-    info: "Underlines spelling and grammar mistakes in almost any Windows app, like a word processor does. Click an underline to see the fix. Runs on this PC, English only.",
+    info: "Underlines spelling and grammar mistakes in almost any app, like a word processor does. Click an underline to see the fix. Runs on this PC, English only.",
     keywords: "proofread spell check squiggle grammar inline",
     render: (c, label) => (
       <Toggle label={label} checked={c.s.inline_proofread} onChange={(v) => c.set({ inline_proofread: v })} />
@@ -201,7 +202,7 @@ export const SETTINGS: SettingDef[] = [
   },
   {
     id: "oxford",
-    topic: "writing",
+    topic: "grammar",
     tier: "advanced",
     label: "Suggest Oxford commas",
     info: 'Suggests a comma before "and" in lists, as in "apples, oranges, and bananas".',
@@ -219,7 +220,7 @@ export const SETTINGS: SettingDef[] = [
   },
   {
     id: "filler",
-    topic: "writing",
+    topic: "grammar",
     tier: "advanced",
     label: "Flag filler words",
     info: 'Underlines spoken fillers like "um" and "uh".',
@@ -237,8 +238,8 @@ export const SETTINGS: SettingDef[] = [
   },
   {
     id: "gector",
-    topic: "writing",
-    tier: "advanced",
+    topic: "grammar",
+    tier: "basic",
     label: "Smarter grammar checks",
     info: "A small model that reads the whole sentence to catch correctly spelled wrong words, like their/there or affect/effect. Basic underlines work without it. Balanced is 122 MB; Best quality is 512 MB.",
     keywords: "gector context grammar ai model download",
@@ -249,7 +250,7 @@ export const SETTINGS: SettingDef[] = [
   },
   {
     id: "gector-sens",
-    topic: "writing",
+    topic: "grammar",
     tier: "advanced",
     label: "How picky the grammar checks are",
     info: "Picky finds more mistakes but raises more false alarms. Relaxed only flags what it's sure about.",
@@ -272,8 +273,8 @@ export const SETTINGS: SettingDef[] = [
   },
   {
     id: "ignore",
-    topic: "writing",
-    tier: "advanced",
+    topic: "grammar",
+    tier: "basic",
     label: "Don't check these apps",
     info: 'App names separated by commas, for example "code, photoshop". No underlines are drawn in those apps.',
     keywords: "exclude ignore apps",
@@ -291,10 +292,11 @@ export const SETTINGS: SettingDef[] = [
       />
     ),
   },
+  // ── Writing help ─────────────────────────────────────────────────────────
   {
     id: "coedit",
     topic: "writing",
-    tier: "advanced",
+    tier: "basic",
     label: "Fix grammar before pasting",
     info: "A larger on-device model corrects your dictated text before it's pasted. Skipped when a writing style is active. Needs an 818 MB download.",
     keywords: "coedit grammar correct dictated",
@@ -302,7 +304,7 @@ export const SETTINGS: SettingDef[] = [
   },
   {
     id: "rewrites",
-    topic: "writing",
+    topic: "grammar",
     tier: "advanced",
     label: "Suggest clearer wording",
     info: "When you pause typing, the grammar model rereads each finished sentence and underlines wordy parts in purple with a clearer version. Uses a lot of CPU for a second or two per sentence.",
@@ -515,19 +517,22 @@ export const SETTINGS: SettingDef[] = [
 
 function LanguageControl({ c }: { c: Ctx }) {
   const model = findSttModel(c.s.active_stt_model, useModelStore((s) => s.downloaded));
+  // Cloud transcription takes the setting (auto = the model detects it) unless
+  // its model only knows English.
+  const cloud = activeCloudStt(useSettingsStore((s) => s.providers), c.s.stt_cloud_provider_id);
   // A model that ignores the language setting must not show a live picker —
   // that silent mismatch is what made Bangla come back as English.
-  if (!honorsLanguage(model))
+  if (cloud ? cloudSttEnglishOnly(cloud.stt_model) : !honorsLanguage(model))
     return (
       <span className="text-[13px] text-sv-muted">
-        {model?.multilingual ? "Detected automatically" : "English only (set by the voice model)"}
+        {!cloud && model?.multilingual ? "Detected automatically" : "English only (set by the voice model)"}
       </span>
     );
   return (
     <Select value={c.s.language} onChange={(v) => c.set({ language: v })} className="w-52 xl:w-60">
       {LANGUAGES.map((l) => (
         <option key={l.code} value={l.code}>
-          {l.name}
+          {cloud && l.code === "auto" ? "Auto-detect (any language)" : l.name}
         </option>
       ))}
     </Select>
@@ -536,8 +541,7 @@ function LanguageControl({ c }: { c: Ctx }) {
 
 function VoiceModelLink({ c }: { c: Ctx }) {
   const downloaded = useModelStore((s) => s.downloaded);
-  const providers = useSettingsStore((s) => s.providers);
-  const cloud = providers.find((p) => p.id === c.s.stt_cloud_provider_id);
+  const cloud = activeCloudStt(useSettingsStore((s) => s.providers), c.s.stt_cloud_provider_id);
   const model = findSttModel(c.s.active_stt_model, downloaded);
   const ready = !!model && downloaded.has(model.id);
   const name = cloud ? `Cloud · ${cloud.name}` : model ? model.label : "None chosen";

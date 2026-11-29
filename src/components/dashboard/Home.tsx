@@ -15,6 +15,8 @@ import { applyHotkey, useHotkeyStore } from "../../stores/hotkeyStore";
 import { useStatsStore, savedMinutes, type DayStat } from "../../stores/statsStore";
 import { isTauri, listenEvent, accessibilityGranted, openAccessibilitySettings } from "../../services/tauriBridge";
 import { formatGB } from "../../services/format";
+import { CLOUD_PREFIX, activeCloudStt, cloudSttEnglishOnly, sttProviders } from "../../services/cloudStt";
+import { showModel } from "./providers/shared";
 
 const STATUS_LABEL: Record<string, string> = {
   idle: "Idle",
@@ -44,6 +46,10 @@ export default function Home() {
   const hotkeyError = pickError ?? syncError;
   const setSettings = useSettingsStore((s) => s.setSettings);
   const downloadedStt = useModelStore((s) => s.downloaded);
+  const providers = useSettingsStore((s) => s.providers);
+  const cloudOptions = sttProviders(providers);
+  // Cloud transcription replaces the local model while it's on.
+  const cloud = activeCloudStt(providers, settings.stt_cloud_provider_id);
   const recordingState = useUiStore((s) => s.recordingState);
   const entries = useHistoryStore((s) => s.entries);
   const daily = useStatsStore((s) => s.daily);
@@ -72,11 +78,18 @@ export default function Home() {
   // A model that ignores the Language setting must not present a live language
   // control — that silent mismatch is what made Bangla come back as English.
   const activeModel = STT_MODELS.find((m) => m.id === settings.active_stt_model);
-  const langIgnored = !honorsLanguage(activeModel);
-  const langSelfDetects = langIgnored && Boolean(activeModel?.multilingual);
+  // A cloud model takes the Language setting unless it only knows English.
+  const cloudEnglishOnly = cloud ? cloudSttEnglishOnly(cloud.stt_model) : false;
+  const langIgnored = cloud ? cloudEnglishOnly : !honorsLanguage(activeModel);
+  const langSelfDetects = !cloud && langIgnored && Boolean(activeModel?.multilingual);
+  const cloudLabel = (p: (typeof cloudOptions)[number]) =>
+    `Cloud · ${p.name}${p.stt_model ? ` (${showModel(p.stt_model)})` : ""}`;
 
-  const sttPass = downloadedStt.size > 0 && Boolean(settings.active_stt_model) && downloadedStt.has(settings.active_stt_model);
-  const sttValue = settings.active_stt_model
+  const localPass = downloadedStt.size > 0 && Boolean(settings.active_stt_model) && downloadedStt.has(settings.active_stt_model);
+  const sttPass = cloud ? Boolean(cloud.api_key && cloud.stt_model) : localPass;
+  const sttValue = cloud
+    ? cloudLabel(cloud)
+    : settings.active_stt_model
     ? (STT_MODELS.find((m) => m.id === settings.active_stt_model)?.label ?? settings.active_stt_model)
     : "None selected";
   
@@ -273,8 +286,16 @@ export default function Home() {
               <StatusCheck
                 pass={sttPass}
                 label="Voice model"
-                value={sttPass ? sttValue : settings.active_stt_model ? "Not downloaded" : "None selected"}
-                fixLink="/models"
+                value={
+                  sttPass
+                    ? sttValue
+                    : cloud
+                    ? `${cloud.name} needs ${cloud.api_key ? "a speech model" : "an API key"}`
+                    : settings.active_stt_model
+                    ? "Not downloaded"
+                    : "None selected"
+                }
+                fixLink={cloud ? "/api" : "/models"}
                 fixText="Choose →"
               />
               <StatusCheck
@@ -303,19 +324,23 @@ export default function Home() {
               <QuickControl
                 label="Model"
                 hint={
-                  downloadedModels.length === 0
+                  downloadedModels.length === 0 && cloudOptions.length === 0
                     ? "None downloaded — get one in Model Store"
                     : undefined
                 }
               >
                 <Select
-                  value={settings.active_stt_model}
+                  value={cloud ? CLOUD_PREFIX + cloud.id : settings.active_stt_model}
                   onChange={(v) =>
-                    setSettings({ active_stt_model: v, stt_cloud_provider_id: null })
+                    // Picking a cloud provider leaves the local model as it was,
+                    // so switching back is one click.
+                    v.startsWith(CLOUD_PREFIX)
+                      ? setSettings({ stt_cloud_provider_id: v.slice(CLOUD_PREFIX.length) })
+                      : setSettings({ active_stt_model: v, stt_cloud_provider_id: null })
                   }
                   className="w-full"
                 >
-                  {!downloadedModels.some((m) => m.id === settings.active_stt_model) && (
+                  {!cloud && !downloadedModels.some((m) => m.id === settings.active_stt_model) && (
                     <option value={settings.active_stt_model}>
                       {settings.active_stt_model ? settings.active_stt_model : "None selected"}
                     </option>
@@ -323,6 +348,11 @@ export default function Home() {
                   {downloadedModels.map((m) => (
                     <option key={m.id} value={m.id}>
                       {m.label}
+                    </option>
+                  ))}
+                  {cloudOptions.map((p) => (
+                    <option key={p.id} value={CLOUD_PREFIX + p.id}>
+                      {cloudLabel(p)}
                     </option>
                   ))}
                 </Select>
@@ -340,22 +370,32 @@ export default function Home() {
                       text={
                         langSelfDetects
                           ? "This model figures out the language on its own, so there's nothing to pick."
-                          : `${activeModel?.label ?? "This model"} only understands English. Pick a different model to dictate in another language.`
+                          : `${cloud ? showModel(cloud.stt_model) : activeModel?.label ?? "This model"} only understands English. Pick a different model to dictate in another language.`
                       }
                     />
                   </div>
                 ) : (
-                  <Select
-                    value={settings.language}
-                    onChange={(v) => setSettings({ language: v })}
-                    className="w-full"
-                  >
-                    {LANGUAGES.map((l) => (
-                      <option key={l.code} value={l.code}>
-                        {l.name}
-                      </option>
-                    ))}
-                  </Select>
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <div className="min-w-0 flex-1">
+                      <Select
+                        value={settings.language}
+                        onChange={(v) => setSettings({ language: v })}
+                        className="w-full"
+                      >
+                        {LANGUAGES.map((l) => (
+                          <option key={l.code} value={l.code}>
+                            {cloud && l.code === "auto" ? "Auto-detect (any language)" : l.name}
+                          </option>
+                        ))}
+                      </Select>
+                    </div>
+                    {cloud && (
+                      <Info
+                        label="cloud languages"
+                        text="This cloud model understands many languages. Auto-detect works out the language each time, even when you mix languages in one dictation. Picking a single language is a little more accurate."
+                      />
+                    )}
+                  </div>
                 )}
               </QuickControl>
             </div>
