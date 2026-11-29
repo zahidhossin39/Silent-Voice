@@ -59,6 +59,14 @@ This installs the latest release into Applications with no "Apple could not veri
 
 If you already downloaded the `.dmg` and macOS blocked it: click **Done**, open **System Settings → Privacy & Security**, scroll down and click **Open Anyway**.
 
+**Linux (x86_64):** open a terminal and paste:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/zahidhossin39/Silent-Voice/main/scripts/install-linux.sh | bash
+```
+
+On Debian, Ubuntu, Mint and Pop!_OS this installs the `.deb` with `apt` (asks for your password). On every other distro it installs the AppImage to `~/.local/bin` and adds Silent Voice to your app menu, no password needed. Run the same command again to reinstall. To force one type, put `SV_METHOD=appimage` or `SV_METHOD=deb` in front of `bash`.
+
 Silent Voice checks for updates on startup and shows an **"Update available"** button in the sidebar — updates install when you click it, never silently. You can also check manually from Settings. Installs from before v0.1.4 have no updater and need one manual reinstall to start receiving updates.
 
 ## Develop
