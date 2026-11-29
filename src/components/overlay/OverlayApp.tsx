@@ -94,6 +94,12 @@ export default function OverlayApp() {
   return (
     <div
       data-tauri-drag-region
+      // Tauri maximizes a resizable window on a double-click of its drag region,
+      // and on Linux the pill is resizable (min=max pins it, see overlay.rs).
+      // Stopping it here keeps it from reaching Tauri's listener on document.
+      onMouseDown={(e) => {
+        if (e.detail === 2) e.stopPropagation();
+      }}
       onContextMenu={(e) => {
         e.preventDefault();
         setMenuOpen(true);

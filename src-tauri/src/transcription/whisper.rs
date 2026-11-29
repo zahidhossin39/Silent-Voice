@@ -100,6 +100,11 @@ pub async fn transcribe(
     use_vocabulary: bool,
     use_gpu: bool,
 ) -> Result<String, String> {
+    // Unselect in Model Store leaves no model; Transcribe and the Notetaker
+    // land here and would otherwise say "model '' is not downloaded".
+    if model_id.trim().is_empty() {
+        return Err("No voice model is selected. Pick one in the Model Store.".into());
+    }
     if let Ok(mut lock) = app.state::<crate::AppState>().last_stt_use.lock() {
         *lock = Some(std::time::Instant::now());
     }
