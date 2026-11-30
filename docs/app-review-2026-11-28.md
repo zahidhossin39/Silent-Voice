@@ -59,7 +59,7 @@ Labels: ✅ = checked in code by Claude. 🔁 = Gemini found it too. 📜 = the 
 
 ## Tier 2: wrong results, slow, or confusing
 
-- [ ] **19. One filler chunk turns off background transcription for the rest of the dictation** ✅ 📜
+- [x] **19. One filler chunk turns off background transcription for the rest of the dictation** ✅ 📜
   `audio/segmenter.rs:208-214`. In the logs, all 10 times this happened, you then waited 4.5-30 s after release (tails of 21-117 s of audio). It explains 10 of the 13 slow long dictations.
 - [ ] **20. A non-Latin vocabulary misses the preloaded whisper server**
   `transcription/whisper.rs:158 vs 378/401`. The preload builds a different server key, so the first dictation reloads the model.

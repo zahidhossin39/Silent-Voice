@@ -109,9 +109,8 @@ fn is_sentence_punct(c: char) -> bool {
 }
 
 /// Whisper invents filler and ellipses when it is handed near-silence.
-/// A chunk that comes back looking like that is dropped rather than
-/// committed: leaving its audio unconsumed means the tail re-transcribes
-/// it later with full surrounding context, which is what fixes it.
+/// A chunk that comes back looking like that is not committed: its audio
+/// goes out again inside the next, longer chunk, whose context fixes it.
 fn looks_hallucinated(text: &str) -> bool {
     let t = text.trim();
     if t.is_empty() {
@@ -152,6 +151,9 @@ pub fn spawn(app: AppHandle, seg: Arc<Segmenter>, cfg: ChunkCfg, generation: usi
         // talking, which is exactly what this feature is trying to save.
         let mut mask: Vec<bool> = Vec::new();
         let mut analyzed = 0usize;
+        // Frame of a cut whose chunk came back as filler: only a later pause
+        // may cut now, so that audio goes out again inside a longer chunk.
+        let mut held = 0usize;
 
         loop {
             tokio::time::sleep(std::time::Duration::from_millis(POLL_MS)).await;
@@ -191,31 +193,33 @@ pub fn spawn(app: AppHandle, seg: Arc<Segmenter>, cfg: ChunkCfg, generation: usi
                 }
             }
 
-            let Some(cut_frame) = find_boundary(&mask) else {
+            let Some(cut_frame) = next_cut(&mask, held) else {
                 continue;
             };
             let cut = cut_frame * vad::FRAME;
 
             match transcribe_chunk(&app, &pending[..cut], &cfg).await {
                 Ok(text) => {
-                    // `consumed_16k` is one offset from the start of the clip, so it
-                    // cannot describe a gap. Committing a later chunk after skipping
-                    // this one would leave its audio both inside the prefix text and
-                    // inside the tail, pasting those words twice. Stop chunking
-                    // instead: whatever is already committed stays valid, and the
-                    // tail transcribes this audio with full surrounding context —
-                    // which is what removes the hallucinated filler in the first place.
+                    // Filler (a breath heard as "Mm-hmm."): keep this audio and
+                    // send it again with the next chunk, which gives it the
+                    // context that removes the filler. Never skip it: a gap
+                    // can't be described by `consumed_16k` and would paste the
+                    // later words twice. Stopping here instead (the old way)
+                    // left the whole rest of the dictation to transcribe after
+                    // release: 4.5-30 s waits in the logs.
                     if looks_hallucinated(&text) {
                         crate::logging::log_info(
                             "segmenter",
-                            "chunk looked hallucinated — leaving it to the final pass",
+                            "chunk looked hallucinated — sending it again with the next chunk",
                         );
-                        return;
+                        held = cut_frame;
+                        continue;
                     }
                     seg.commit(generation, text.trim(), cut);
                     pending.drain(..cut);
                     mask.drain(..cut_frame);
                     analyzed -= cut;
+                    held = 0;
                 }
                 Err(e) => {
                     crate::logging::log_error("segmenter", &format!("chunk STT failed: {e}"));
@@ -236,6 +240,12 @@ pub fn spawn(app: AppHandle, seg: Arc<Segmenter>, cfg: ChunkCfg, generation: usi
 pub(crate) fn find_boundary(mask: &[bool]) -> Option<usize> {
     pause_after(mask, SILENCE_MS)
         .or_else(|| (mask.len() * FRAME_MS >= LONG_PENDING_MS).then(|| pause_after(mask, BREATH_MS)).flatten())
+}
+
+/// Where to cut next: a pause past `held` (the cut of a chunk that came back
+/// as filler), so that chunk's audio is sent again with what came after it.
+fn next_cut(mask: &[bool], held: usize) -> Option<usize> {
+    find_boundary(mask).filter(|&cut| cut > held)
 }
 
 /// Latest silence of at least `silence_ms` that follows enough speech.
@@ -367,6 +377,22 @@ mod tests {
         let mut short = frames(ms_to_frames(3000), breath);
         short.extend(vec![true; ms_to_frames(1000)]);
         assert!(find_boundary(&short).is_none());
+    }
+
+    #[test]
+    fn after_a_filler_chunk_the_next_pause_still_cuts() {
+        // 3 s of talk, a pause: cut there. Say that chunk came back "Mm-hmm."
+        let pause = ms_to_frames(900);
+        let first = frames(ms_to_frames(3000), pause);
+        let held = next_cut(&first, 0).expect("first pause cuts");
+        // Same audio, no new pause yet: don't send the same chunk again.
+        assert_eq!(next_cut(&first, held), None);
+        // More talk and another pause: cut again, past the held one, so the
+        // filler audio goes out inside this longer chunk.
+        let mut more = first.clone();
+        more.extend(frames(ms_to_frames(3000), pause));
+        let cut = next_cut(&more, held).expect("background transcription keeps going");
+        assert!(cut > first.len(), "cut at {cut}, second pause starts after {}", first.len());
     }
 
     #[test]
