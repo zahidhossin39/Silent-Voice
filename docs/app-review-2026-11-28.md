@@ -46,7 +46,7 @@ Labels: ✅ = checked in code by Claude. 🔁 = Gemini found it too. 📜 = the 
   `system/tts.rs:88-105`. Paste keeps every format; read-aloud keeps plain text only.
 - [x] **13. A big screenshot on the clipboard is lost after dictating**
   `system/paste.rs:109-111, 171-176`. The clipboard backup is dropped when it passes 64 MB (a 4K screenshot is about 66 MB because Windows lists it twice).
-- [ ] **14. History file can be wiped** ✅
+- [x] **14. History file can be wiped** ✅
   `history.rs:31-37, 82-93`. A parse error becomes an empty list and the next dictation saves over it. Two saves share one temp file.
 - [ ] **15. A stalled download hangs forever** ✅
   `models/downloader.rs:602-605, 679-690`. No timeout, Pause and Cancel do nothing, and a retry waits on a lock that is never released. Only a restart helps.

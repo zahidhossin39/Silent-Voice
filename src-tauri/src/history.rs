@@ -1,6 +1,7 @@
 use crate::models::registry;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
+use std::path::Path;
 
 /// A single transcription record. Mirrors the frontend `HistoryEntry` type.
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -26,18 +27,60 @@ pub struct HistoryEntry {
 
 const MAX_ENTRIES: usize = 1000;
 
-/// Load all history entries from the local JSON file. Returns an empty list if
-/// the file doesn't exist yet or can't be parsed.
+/// One history write at a time. `append` holds it from load to save, so a
+/// dictation's entry can't be lost to a save from the page landing between.
+static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Load all history entries from the local JSON file. Empty if there's no
+/// file yet.
 pub fn load() -> Vec<HistoryEntry> {
-    let path = registry::history_path();
-    match std::fs::read_to_string(&path) {
-        Ok(contents) => serde_json::from_str(&contents).unwrap_or_default(),
-        Err(_) => Vec::new(),
-    }
+    load_in(&registry::history_path())
 }
 
+/// A file that can't be read is set aside (never treated as an empty list:
+/// the next save would write over a whole history). Entries that still read
+/// are kept.
+fn load_in(path: &Path) -> Vec<HistoryEntry> {
+    let Ok(contents) = std::fs::read_to_string(path) else { return Vec::new() };
+    if let Ok(entries) = serde_json::from_str::<Vec<HistoryEntry>>(&contents) {
+        return entries;
+    }
+    let rescued: Vec<HistoryEntry> = serde_json::from_str::<Vec<serde_json::Value>>(&contents)
+        .map(|all| all.into_iter().filter_map(|v| serde_json::from_value(v).ok()).collect())
+        .unwrap_or_default();
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
+    let aside = path.with_extension(format!("json.damaged-{stamp}"));
+    let kept = std::fs::copy(path, &aside).is_ok();
+    crate::logging::log_error(
+        "history",
+        &format!(
+            "history file could not be read; {} entries rescued, the file {}",
+            rescued.len(),
+            if kept { format!("was kept as {}", aside.file_name().and_then(|n| n.to_str()).unwrap_or("?")) } else { "could not be copied".into() }
+        ),
+    );
+    if !kept && rescued.is_empty() {
+        // No copy and nothing rescued: the history is only in this file.
+        // Read-only from here, or the next save would wipe it.
+        READ_ONLY.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    rescued
+}
+
+/// Set when a damaged history file could not be copied aside: saving would
+/// destroy the only copy, so saves are refused until the app restarts.
+static READ_ONLY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Overwrite the history file with the given entries (newest first), capped.
-pub fn save(mut entries: Vec<HistoryEntry>) -> Result<(), String> {
+pub fn save(entries: Vec<HistoryEntry>) -> Result<(), String> {
+    let _one_at_a_time = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+    save_locked(entries)
+}
+
+fn save_locked(mut entries: Vec<HistoryEntry>) -> Result<(), String> {
+    if READ_ONLY.load(std::sync::atomic::Ordering::Relaxed) {
+        return Err("History is not saved: the history file is damaged and could not be backed up.".into());
+    }
     entries.truncate(MAX_ENTRIES);
     registry::ensure_dirs().map_err(|e| e.to_string())?;
     
@@ -76,20 +119,25 @@ pub fn save(mut entries: Vec<HistoryEntry>) -> Result<(), String> {
         }
     }
 
-    let path = registry::history_path();
-    let json = serde_json::to_string_pretty(&entries).map_err(|e| e.to_string())?;
-    // Write atomically via a temp file to avoid corrupting on crash.
-    let tmp = path.with_extension("json.tmp");
+    write_in(&registry::history_path(), &entries)
+}
+
+/// Write atomically via a temp file (a crash never leaves half a file), with
+/// its own temp name per process so the app and a second process can't
+/// rename each other's half-written copy.
+fn write_in(path: &Path, entries: &[HistoryEntry]) -> Result<(), String> {
+    let json = serde_json::to_string_pretty(entries).map_err(|e| e.to_string())?;
+    let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
     std::fs::write(&tmp, json).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
-    Ok(())
+    std::fs::rename(&tmp, path).map_err(|e| e.to_string())
 }
 
 /// Prepend a new entry and persist.
 pub fn append(entry: HistoryEntry) -> Result<Vec<HistoryEntry>, String> {
+    let _one_at_a_time = WRITING.lock().unwrap_or_else(|e| e.into_inner());
     let mut entries = load();
     entries.insert(0, entry);
-    save(entries.clone())?;
+    save_locked(entries.clone())?;
     Ok(entries)
 }
 
@@ -130,6 +178,58 @@ mod tests {
     // History written before audio clips existed has no `audio_file` key. If it
     // ever fails to deserialise, load() swallows the error and returns an empty
     // list — the user would see their whole history silently disappear.
+    fn temp_history(name: &str, contents: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("sv-history-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("history.json");
+        std::fs::write(&path, contents).unwrap();
+        path
+    }
+
+    fn damaged_copies(path: &Path) -> Vec<String> {
+        std::fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .flatten()
+            .filter_map(|e| e.file_name().to_str().map(String::from))
+            .filter(|n| n.contains(".damaged-"))
+            .collect()
+    }
+
+    const GOOD: &str = r#"{"id":2,"timestamp":2,"raw_text":"b","processed_text":"B.","mode_id":"raw","model_id":"m","duration_ms":1}"#;
+
+    #[test]
+    fn a_cut_off_history_file_is_kept_aside_not_read_as_empty() {
+        let full = format!("[{GOOD},{GOOD}]");
+        let path = temp_history("cut", &full[..full.len() - 20]); // a crash mid-write
+        assert!(load_in(&path).is_empty());
+        let copies = damaged_copies(&path);
+        assert_eq!(copies.len(), 1, "the damaged file is kept: {copies:?}");
+        let kept = std::fs::read_to_string(path.with_file_name(&copies[0])).unwrap();
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+        assert_eq!(kept, full[..full.len() - 20]);
+    }
+
+    #[test]
+    fn one_bad_entry_does_not_lose_the_others() {
+        let path = temp_history("one-bad", &format!(r#"[{GOOD},{{"id":"not a number"}},{GOOD}]"#));
+        let got = load_in(&path).len();
+        let copies = damaged_copies(&path).len();
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+        assert_eq!((got, copies), (2, 1));
+    }
+
+    #[test]
+    fn a_good_file_loads_and_writes_back_without_any_copy() {
+        let path = temp_history("good", &format!("[{GOOD}]"));
+        let entries = load_in(&path);
+        write_in(&path, &entries).unwrap();
+        let again = load_in(&path).len();
+        let copies = damaged_copies(&path).len();
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+        assert_eq!((entries.len(), again, copies), (1, 1, 0));
+    }
+
     #[test]
     fn legacy_entries_without_audio_file_still_load() {
         let legacy = r#"[{
