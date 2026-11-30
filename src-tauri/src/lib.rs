@@ -126,6 +126,16 @@ fn should_unload(idle_secs: Option<u64>, minutes: u32, recording: bool) -> bool 
     idle_secs.is_some_and(|s| s >= minutes as u64 * 60)
 }
 
+/// Run the keep-warm decode only while no transcription holds `gate` (the
+/// STT gate), and hold it until the decode ends. A sherpa recognizer takes
+/// one caller at a time; this decode used to run beside a meeting or file
+/// piece on the same recognizer. Busy means skip: that job keeps it warm.
+async fn warm_if_free(gate: &tokio::sync::Mutex<()>, warm: impl FnOnce() + Send + 'static) -> bool {
+    let Ok(_turn) = gate.try_lock() else { return false };
+    let _ = tokio::task::spawn_blocking(warm).await;
+    true
+}
+
 /// One per-app profile rule, fully resolved by the frontend.
 #[derive(Deserialize, Clone, Default)]
 pub struct AppProfile {
@@ -1980,7 +1990,7 @@ pub fn run() {
                                 .ok()
                                 .and_then(|s| s.as_ref().map(|(_, e)| e.clone()));
                             if let Some(engine) = engine {
-                                let _ = tokio::task::spawn_blocking(move || {
+                                warm_if_free(&state.stt_gate, move || {
                                     let _ = engine.transcribe(&[0.0f32; 1600]);
                                 })
                                 .await;
@@ -2135,7 +2145,7 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::should_unload;
+    use super::{should_unload, warm_if_free};
 
     #[test]
     fn window_fits_small_screens_and_caps_on_big_ones() {
@@ -2186,5 +2196,29 @@ mod tests {
         // Exactly at, and past, the threshold.
         assert!(should_unload(Some(300), 5, false));
         assert!(should_unload(Some(7_200), 60, false));
+    }
+
+    // The keep-warm decode ran on the recognizer while a meeting or file
+    // piece was decoding on it; sherpa takes one caller at a time.
+    #[tokio::test]
+    async fn keep_warm_never_decodes_beside_a_transcription() {
+        use std::sync::{atomic::{AtomicBool, Ordering}, Arc};
+        let gate = Arc::new(tokio::sync::Mutex::new(()));
+
+        // A piece is decoding: the warm-up is skipped.
+        let piece = gate.lock().await;
+        let ran = Arc::new(AtomicBool::new(false));
+        let r = ran.clone();
+        assert!(!warm_if_free(&gate, move || r.store(true, Ordering::SeqCst)).await);
+        assert!(!ran.load(Ordering::SeqCst));
+        drop(piece);
+
+        // Free: it runs, and a piece arriving meanwhile has to wait for it.
+        let g = gate.clone();
+        let piece_could_start = Arc::new(AtomicBool::new(true));
+        let p = piece_could_start.clone();
+        assert!(warm_if_free(&gate, move || p.store(g.try_lock().is_ok(), Ordering::SeqCst)).await);
+        assert!(!piece_could_start.load(Ordering::SeqCst), "a piece got the recognizer during the warm-up");
+        assert!(gate.try_lock().is_ok(), "released afterwards");
     }
 }
