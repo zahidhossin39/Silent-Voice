@@ -52,9 +52,9 @@ Labels: ✅ = checked in code by Claude. 🔁 = Gemini found it too. 📜 = the 
   `models/downloader.rs:602-605, 679-690`. No timeout, Pause and Cancel do nothing, and a retry waits on a lock that is never released. Only a restart helps.
 - [x] **16. Resumed downloads can mix two different files**
   `models/downloader.rs:618-622, 656-673`. A `.part` file from repo A is continued from repo B when both use the same file name.
-- [ ] **17. Mac/Linux: voice detector, GECToR and CoEdIT never load** ✅ ❓
+- [x] **17. Mac/Linux: voice detector, GECToR and CoEdIT never load** ✅ ❓
   `src-tauri/src/onnx.rs:15` looks only for `onnxruntime.dll`.
-- [ ] **18. Mac: password fields are not protected from the checker** ✅ ❓
+- [x] **18. Mac: password fields are not protected from the checker** ✅ ❓
   `ax.rs:247-250` checks the role, not the subrole `AXSecureTextField`.
 
 ## Tier 2: wrong results, slow, or confusing
