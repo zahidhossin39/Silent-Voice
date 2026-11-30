@@ -1284,6 +1284,7 @@ async fn meeting_summarize(
     transcribe_job::unless_running(id, BUSY, || {
         let mut t = transcripts::load(id)?;
         t.summary = Some(summary);
+        t.summary_agent = None;
         transcripts::save(&t)?;
         Ok(t)
     })

@@ -63,6 +63,9 @@ pub struct Transcript {
     /// The meeting's Overview (Markdown), written by an LLM on request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
+    /// The AI agent (over MCP) that wrote the Overview, so it can be undone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary_agent: Option<String>,
     /// A saved meeting being transcribed again from its audio (not recording).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub redo: bool,
@@ -88,6 +91,7 @@ impl Transcript {
             work_ms: 0,
             lines: Vec::new(),
             summary: None,
+            summary_agent: None,
             redo: false,
             others: None,
         }
@@ -134,7 +138,11 @@ pub fn save(t: &Transcript) -> Result<(), String> {
 /// Write via a temp file + rename, so a crash mid-write never leaves half a file.
 pub(crate) fn save_in(dir: &Path, t: &Transcript) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    let tmp = dir.join(format!("{}.json.tmp", t.id));
+    // Own temp name per write: two writers (the app and the MCP server, or two
+    // agent calls) sharing one temp file could rename the other's half-written copy.
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = dir.join(format!("{}.json.{}-{n}.tmp", t.id, std::process::id()));
     std::fs::write(&tmp, serde_json::to_vec(t).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
     std::fs::rename(&tmp, path_in(dir, t.id)).map_err(|e| e.to_string())
 }
@@ -433,6 +441,7 @@ mod tests {
                 Line { start_ms: 3_661_005, end_ms: 3_725_500, text: "Last part.".into(), speaker: None, who: None },
             ],
             summary: None,
+            summary_agent: None,
             redo: false,
             others: None,
         }

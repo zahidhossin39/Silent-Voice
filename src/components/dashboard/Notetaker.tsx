@@ -984,7 +984,8 @@ function MeetingPanel({
   const live = t.status === "running";
   // Record only: audio, no text yet. Nothing to replace, so no confirm step.
   const waiting = t.status === "recorded";
-  const agent = agentOf(t);
+  // An agent may have written the text, or only the Overview: both can be undone.
+  const agent = agentOf(t) ?? t.summary_agent ?? null;
   const [confirmUndo, setConfirmUndo] = useState(false);
   useEffect(() => {
     if (!confirmUndo) return;
@@ -1020,7 +1021,7 @@ function MeetingPanel({
             {!live && !t.redo && (t.others != null || t.lines.some((l) => l.who)) && <PeopleCount t={t} />}
             {agent && !live && (
               <span className="flex items-center gap-1 rounded-full bg-sv-surface-2 py-0.5 pl-2.5 pr-1 text-sv-text">
-                Transcribed by {agent}
+                {agentOf(t) ? "Transcribed" : "Overview"} by {agent}
                 <button
                   onClick={() => {
                     if (!confirmUndo) return setConfirmUndo(true);

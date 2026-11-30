@@ -895,6 +895,8 @@ export interface Transcript {
   redo?: boolean;
   /** A meeting's AI-written Overview (Markdown). */
   summary?: string | null;
+  /** The AI agent (over MCP) that wrote the Overview, so it can be undone. */
+  summary_agent?: string | null;
   /** How many Others the user said were on the call; missing = the model guessed. */
   others?: number | null;
 }

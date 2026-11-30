@@ -66,6 +66,10 @@ pub fn serve() {
 pub struct Meetings {
     /// The transcripts folder; a temp folder in tests.
     dir: PathBuf,
+    /// One write at a time: two save calls at once (agents can send them in
+    /// parallel) would each load the old meeting and the later save would
+    /// drop the other's lines.
+    writing: std::sync::Arc<std::sync::Mutex<()>>,
     tool_router: ToolRouter<Self>,
     prompt_router: PromptRouter<Self>,
 }
@@ -344,7 +348,8 @@ impl Meetings {
     /// Before an agent's first change, keep the old version so the user can undo it.
     fn keep_undo(&self, t: &Transcript) -> Result<(), String> {
         let prev = transcripts::prev_in(&self.dir, t.id);
-        if t.model_id.starts_with(AGENT_PREFIX) && prev.exists() {
+        let agent_touched = t.model_id.starts_with(AGENT_PREFIX) || t.summary_agent.is_some();
+        if agent_touched && prev.exists() {
             return Ok(()); // already kept from before the agent started
         }
         std::fs::write(&prev, serde_json::to_vec(t).map_err(|e| e.to_string())?).map_err(|e| format!("Could not keep a copy for undo: {e}"))
@@ -390,6 +395,7 @@ impl Meetings {
     }
 
     fn save_lines(&self, args: SaveTranscriptArgs, agent: &str) -> Result<Saved, String> {
+        let _one_at_a_time = self.writing.lock().unwrap_or_else(|e| e.into_inner());
         let mut t = self.writable(args.id)?;
         let append = match args.mode.as_deref().map(|m| m.trim().to_ascii_lowercase()) {
             None => false,
@@ -422,7 +428,8 @@ impl Meetings {
         Ok(Saved { id: t.id, lines: t.lines.len(), undo_available: transcripts::prev_in(&self.dir, t.id).exists() })
     }
 
-    fn save_overview(&self, args: SaveSummaryArgs) -> Result<Saved, String> {
+    fn save_overview(&self, args: SaveSummaryArgs, agent: &str) -> Result<Saved, String> {
+        let _one_at_a_time = self.writing.lock().unwrap_or_else(|e| e.into_inner());
         let mut t = self.writable(args.id)?;
         let md = args.markdown.trim();
         if md.is_empty() {
@@ -431,7 +438,9 @@ impl Meetings {
         if md.chars().count() > MAX_SUMMARY_CHARS {
             return Err(format!("The Overview is longer than {MAX_SUMMARY_CHARS} characters."));
         }
+        self.keep_undo(&t)?;
         t.summary = Some(md.to_string());
+        t.summary_agent = Some(agent.to_string());
         transcripts::save_in(&self.dir, &t)?;
         Ok(Saved { id: t.id, lines: t.lines.len(), undo_available: transcripts::prev_in(&self.dir, t.id).exists() })
     }
@@ -440,7 +449,7 @@ impl Meetings {
 #[tool_router]
 impl Meetings {
     pub fn new(dir: PathBuf) -> Self {
-        Self { dir, tool_router: Self::tool_router(), prompt_router: Self::prompt_router() }
+        Self { dir, writing: Default::default(), tool_router: Self::tool_router(), prompt_router: Self::prompt_router() }
     }
 
     #[tool(
@@ -499,12 +508,12 @@ impl Meetings {
     }
 
     #[tool(
-        description = "Save a meeting's Overview (Markdown summary: key points, decisions, action items). Replaces the earlier Overview.",
+        description = "Save a meeting's Overview (Markdown summary: key points, decisions, action items). Replaces the earlier Overview; the user can undo it.",
         annotations(title = "Save summary", read_only_hint = false, destructive_hint = true, idempotent_hint = true, open_world_hint = false)
     )]
-    pub async fn save_summary(&self, Parameters(args): Parameters<SaveSummaryArgs>) -> Result<Json<Saved>, String> {
+    pub async fn save_summary(&self, Parameters(args): Parameters<SaveSummaryArgs>, ctx: RequestContext<RoleServer>) -> Result<Json<Saved>, String> {
         let id = args.id;
-        logged("save_summary", Some(id), self.save_overview(args).map(Json))
+        logged("save_summary", Some(id), self.save_overview(args, &client_name(&ctx)).map(Json))
     }
 }
 
@@ -660,15 +669,44 @@ mod tests {
     fn a_meeting_in_progress_is_not_written() {
         let (_d, m, id) = folder("running", 10, Status::Running);
         assert!(save(&m, id, vec![line(0, "you", None, "x")], None).unwrap_err().contains("right now"));
-        assert!(m.save_overview(SaveSummaryArgs { id, markdown: "## Summary".into() }).unwrap_err().contains("right now"));
+        assert!(m.save_overview(SaveSummaryArgs { id, markdown: "## Summary".into() }, "agy").unwrap_err().contains("right now"));
     }
 
     #[test]
     fn the_summary_is_saved_and_an_empty_one_refused() {
         let (dir, m, id) = folder("summary", 10, Status::Done);
-        assert!(m.save_overview(SaveSummaryArgs { id, markdown: "  ".into() }).is_err());
-        m.save_overview(SaveSummaryArgs { id, markdown: "## Summary\n- Shipped it.".into() }).unwrap();
+        assert!(m.save_overview(SaveSummaryArgs { id, markdown: "  ".into() }, "agy").is_err());
+        m.save_overview(SaveSummaryArgs { id, markdown: "## Summary\n- Shipped it.".into() }, "agy").unwrap();
         assert_eq!(transcripts::load_in(&dir, id).unwrap().summary.as_deref(), Some("## Summary\n- Shipped it."));
+    }
+
+    #[test]
+    fn an_agent_summary_can_be_undone_back_to_the_users_overview() {
+        let (dir, m, id) = folder("summary-undo", 10, Status::Done);
+        let mut t = transcripts::load_in(&dir, id).unwrap();
+        t.summary = Some("My own notes".into());
+        transcripts::save_in(&dir, &t).unwrap();
+        m.save_overview(SaveSummaryArgs { id, markdown: "First try".into() }, "agy").unwrap();
+        m.save_overview(SaveSummaryArgs { id, markdown: "Second try".into() }, "agy").unwrap();
+        let now = transcripts::load_in(&dir, id).unwrap();
+        assert_eq!((now.summary.as_deref(), now.summary_agent.as_deref()), (Some("Second try"), Some("agy")));
+        let before: Transcript = serde_json::from_slice(&std::fs::read(transcripts::prev_in(&dir, id)).unwrap()).unwrap();
+        assert_eq!(before.summary.as_deref(), Some("My own notes"), "undo goes back to before the agent, not one step");
+    }
+
+    #[test]
+    fn two_appends_at_once_both_land() {
+        let (dir, m, id) = folder("parallel", 10, Status::Recorded);
+        let threads: Vec<_> = (0..8u64)
+            .map(|i| {
+                let m = m.clone();
+                std::thread::spawn(move || save(&m, id, vec![line(i * 1000, "you", None, "hi")], Some("append")).unwrap())
+            })
+            .collect();
+        for t in threads {
+            t.join().unwrap();
+        }
+        assert_eq!(transcripts::load_in(&dir, id).unwrap().lines.len(), 8, "no save dropped another's lines");
     }
 
     #[test]
