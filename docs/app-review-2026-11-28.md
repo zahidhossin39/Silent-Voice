@@ -63,7 +63,7 @@ Labels: ✅ = checked in code by Claude. 🔁 = Gemini found it too. 📜 = the 
   `audio/segmenter.rs:208-214`. In the logs, all 10 times this happened, you then waited 4.5-30 s after release (tails of 21-117 s of audio). It explains 10 of the 13 slow long dictations.
 - [x] **20. A non-Latin vocabulary misses the preloaded whisper server**
   `transcription/whisper.rs:158 vs 378/401`. The preload builds a different server key, so the first dictation reloads the model.
-- [ ] **21. A dead whisper-server makes dictation wait 120 s** 🔁
+- [x] **21. A dead whisper-server makes dictation wait 120 s** 🔁
   `transcription/server.rs:133-146`. It never checks whether the process already exited.
 - [ ] **22. Keep-warm decode runs without the engine lock** ✅
   `lib.rs:1821-1832`. It can overlap a meeting or file transcription on the same recognizer.

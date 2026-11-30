@@ -259,6 +259,14 @@ fn server_key(model_id: &str, lang: &str, vocabulary: &str, use_gpu: bool, threa
     format!("{model_id}|{lang}|{}|{use_gpu}|{threads}", prompt_for(lang, vocabulary))
 }
 
+/// Err once the whisper-server process has quit, so a wait for it ends now.
+fn alive(app: &AppHandle) -> Result<(), String> {
+    use tauri::Manager;
+    let state = app.state::<crate::AppState>();
+    let mut server = state.whisper_server.lock().map_err(|e| e.to_string())?;
+    server.check_alive()
+}
+
 /// Ensure the persistent whisper-server is running with the current settings
 /// (restarting it if any of them changed) and run one inference against it.
 #[allow(clippy::too_many_arguments)]
@@ -289,7 +297,7 @@ async fn transcribe_via_server(
     } else {
         std::time::Duration::from_secs(5)
     };
-    super::server::wait_ready(timeout).await?;
+    super::server::wait_ready(timeout, || alive(app)).await?;
     if !ready {
         if let Ok(mut server) = app.state::<crate::AppState>().whisper_server.lock() {
             server.mark_ready();
@@ -424,7 +432,7 @@ pub async fn preload(app: &AppHandle) -> Result<(), String> {
             server.is_ready()
         };
         if !ready
-            && super::server::wait_ready(std::time::Duration::from_secs(120))
+            && super::server::wait_ready(std::time::Duration::from_secs(120), || alive(app))
                 .await
                 .is_ok()
         {
