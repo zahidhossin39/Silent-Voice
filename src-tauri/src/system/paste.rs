@@ -152,6 +152,7 @@ pub(crate) mod win_clip {
         }
         let mut total = 0usize;
         let mut fmt = 0u32;
+        let mut have_dib = false;
         unsafe {
             loop {
                 fmt = EnumClipboardFormats(fmt);
@@ -160,6 +161,16 @@ pub(crate) mod win_clip {
                 }
                 if HANDLE_FORMATS.contains(&fmt) {
                     continue;
+                }
+                // CF_DIB (8) and CF_DIBV5 (17) are one picture: Windows makes
+                // the second from the first. Keeping both doubled a 4K
+                // screenshot to ~66 MB, past MAX_BYTES, and it was lost. The
+                // copying app's own format is listed first, so keep that one.
+                if fmt == 8 || fmt == 17 {
+                    if have_dib {
+                        continue;
+                    }
+                    have_dib = true;
                 }
                 let Ok(h) = GetClipboardData(fmt) else { continue };
                 let g = HGLOBAL(h.0);
@@ -172,6 +183,10 @@ pub(crate) mod win_clip {
                 if total > MAX_BYTES {
                     let _ = GlobalUnlock(g);
                     out.clear();
+                    crate::logging::log_info(
+                        "paste",
+                        &format!("clipboard over {} MB: not kept, it will hold the pasted text", MAX_BYTES >> 20),
+                    );
                     break;
                 }
                 out.push((fmt, std::slice::from_raw_parts(ptr as *const u8, size).to_vec()));
@@ -201,6 +216,27 @@ pub(crate) mod win_clip {
         let get = |f| back.iter().find(|(x, _)| *x == f).map(|(_, b)| b.clone());
         assert_eq!(get(8).as_deref().map(|b| &b[..44]), Some(&dib[..]));
         assert_eq!(get(0xC123).as_deref().map(|b| &b[..7]), Some(&b"private"[..]));
+    }
+
+    /// Real clipboard, opt-in like the one above.
+    #[test]
+    #[ignore]
+    fn a_4k_screenshot_is_kept_once_not_twice() {
+        let users = save();
+        // 3840×2160 32-bit CF_DIB, ~33 MB; Windows also offers it as CF_DIBV5.
+        let (w, h) = (3840i32, 2160i32);
+        let mut dib = vec![0u8; 40 + (w * h * 4) as usize];
+        dib[0..4].copy_from_slice(&40u32.to_le_bytes());
+        dib[4..8].copy_from_slice(&w.to_le_bytes());
+        dib[8..12].copy_from_slice(&h.to_le_bytes());
+        dib[12..14].copy_from_slice(&1u16.to_le_bytes());
+        dib[14..16].copy_from_slice(&32u16.to_le_bytes());
+        restore(&[(8, dib)]);
+        let snap = save();
+        restore(&users);
+        let formats: Vec<u32> = snap.iter().map(|(f, _)| *f).collect();
+        assert!(formats.contains(&8), "the screenshot was kept: {formats:?}");
+        assert!(!formats.contains(&17), "but only once: {formats:?}");
     }
 
     pub fn restore(saved: &[(u32, Vec<u8>)]) {

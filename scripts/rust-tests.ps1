@@ -9,7 +9,7 @@
 #
 # Builds into target/check with --no-default-features, the same as the dev app
 # features, so it never fights `npm run tauri:dev` for the build lock.
-param([string]$Filter = "")
+param([string]$Filter = "", [Parameter(ValueFromRemainingArguments = $true)][string[]]$Rest = @())  # e.g. -- --ignored
 $root = Split-Path $PSScriptRoot
 if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) { $env:PATH += ";$env:USERPROFILE\.cargo\bin" }
 $env:CARGO_TARGET_DIR = Join-Path $root "src-tauri\target\check"
@@ -34,5 +34,5 @@ if (-not $exe) { throw "cargo did not report a test executable" }
 '@ | Set-Content -Encoding utf8 "$exe.manifest"
 (Get-Item $exe).LastWriteTime = Get-Date
 
-if ($Filter) { & $exe $Filter } else { & $exe }
+if ($Filter) { & $exe $Filter @Rest } else { & $exe @Rest }
 exit $LASTEXITCODE

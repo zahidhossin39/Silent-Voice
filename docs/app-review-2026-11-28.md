@@ -44,7 +44,7 @@ Labels: ✅ = checked in code by Claude. 🔁 = Gemini found it too. 📜 = the 
   `mcp.rs:360-381`, `meeting_job.rs:145`. If you quit from the tray during recording, `duration_ms` is never set, so the agent stops after the first piece.
 - [x] **12. Read-aloud wipes images, files and rich text from the clipboard** ✅ 🔁
   `system/tts.rs:88-105`. Paste keeps every format; read-aloud keeps plain text only.
-- [ ] **13. A big screenshot on the clipboard is lost after dictating**
+- [x] **13. A big screenshot on the clipboard is lost after dictating**
   `system/paste.rs:109-111, 171-176`. The clipboard backup is dropped when it passes 64 MB (a 4K screenshot is about 66 MB because Windows lists it twice).
 - [ ] **14. History file can be wiped** ✅
   `history.rs:31-37, 82-93`. A parse error becomes an empty list and the next dictation saves over it. Two saves share one temp file.
