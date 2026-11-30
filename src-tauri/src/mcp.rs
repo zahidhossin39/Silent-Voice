@@ -333,7 +333,16 @@ impl Meetings {
         if t.kind != Kind::Meeting {
             return Err(format!("{id} is a transcribed file, not a recorded meeting."));
         }
-        Ok(t)
+        Ok(self.with_length(t))
+    }
+
+    /// A meeting cut off before Stop (the app quit) has no length, and without
+    /// one the agent stops after the first piece. The audio has the real one.
+    fn with_length(&self, mut t: Transcript) -> Transcript {
+        if t.duration_ms.unwrap_or(0) == 0 && t.status != Status::Running {
+            t.duration_ms = transcripts::audio_ms_in(&self.dir, t.id).or(t.duration_ms);
+        }
+        t
     }
 
     /// A meeting the agent may write to: not being recorded or transcribed now.
@@ -464,6 +473,7 @@ impl Meetings {
             .filter(|t| t.kind == Kind::Meeting)
             .filter(|t| want.as_deref().is_none_or(|w| status_name(t.status) == w))
             .take(limit)
+            .map(|t| self.with_length(t))
             .map(|t| info(&t, t.lines.len()))
             .collect();
         logged("list_meetings", None, Ok(Json(MeetingList { meetings })))
@@ -692,6 +702,15 @@ mod tests {
         assert_eq!((now.summary.as_deref(), now.summary_agent.as_deref()), (Some("Second try"), Some("agy")));
         let before: Transcript = serde_json::from_slice(&std::fs::read(transcripts::prev_in(&dir, id)).unwrap()).unwrap();
         assert_eq!(before.summary.as_deref(), Some("My own notes"), "undo goes back to before the agent, not one step");
+    }
+
+    #[test]
+    fn a_meeting_with_no_length_reports_its_audio_length() {
+        let (dir, m, id) = folder("no-length", 12, Status::Stopped);
+        let mut t = transcripts::load_in(&dir, id).unwrap();
+        t.duration_ms = None; // cut off before Stop
+        transcripts::save_in(&dir, &t).unwrap();
+        assert_eq!(m.meeting(id).unwrap().duration_ms, Some(12_000));
     }
 
     #[test]

@@ -40,7 +40,7 @@ Labels: ✅ = checked in code by Claude. 🔁 = Gemini found it too. 📜 = the 
   `system/inline_check.rs:1282, 1303-1318` (`wait_landed` passes before the keys land); `inline_check.rs:1264` + `range_for` (insertions skip the position check).
 - [x] **10. The meeting AI agent (MCP) can lose or corrupt a meeting** ✅
   `mcp.rs:392-435`, `transcripts.rs:137-139`. Two saves at once overwrite each other, and both use the same temp file. `save_summary` overwrites the Overview with no undo.
-- [ ] **11. A cut-off record-only meeting looks finished at 5 minutes** ✅
+- [x] **11. A cut-off record-only meeting looks finished at 5 minutes** ✅
   `mcp.rs:360-381`, `meeting_job.rs:145`. If you quit from the tray during recording, `duration_ms` is never set, so the agent stops after the first piece.
 - [ ] **12. Read-aloud wipes images, files and rich text from the clipboard** ✅ 🔁
   `system/tts.rs:88-105`. Paste keeps every format; read-aloud keeps plain text only.
