@@ -252,6 +252,13 @@ fn prompt_for<'a>(language: &str, vocabulary: &'a str) -> &'a str {
     vocab
 }
 
+/// The settings a running whisper-server was started with. The preload and
+/// dictation must build the same key, or the first dictation reloads the
+/// model; so the vocabulary goes through `prompt_for` here, for both.
+fn server_key(model_id: &str, lang: &str, vocabulary: &str, use_gpu: bool, threads: u32) -> String {
+    format!("{model_id}|{lang}|{}|{use_gpu}|{threads}", prompt_for(lang, vocabulary))
+}
+
 /// Ensure the persistent whisper-server is running with the current settings
 /// (restarting it if any of them changed) and run one inference against it.
 #[allow(clippy::too_many_arguments)]
@@ -266,7 +273,7 @@ async fn transcribe_via_server(
     use_gpu: bool,
 ) -> Result<String, String> {
     use tauri::Manager;
-    let key = format!("{model_id}|{lang}|{}|{use_gpu}|{threads}", vocabulary.trim());
+    let key = server_key(model_id, lang, vocabulary, use_gpu, threads);
     let ready = {
         let state = app.state::<crate::AppState>();
         let mut server = state.whisper_server.lock().map_err(|e| e.to_string())?;
@@ -403,14 +410,16 @@ pub async fn preload(app: &AppHandle) -> Result<(), String> {
         if !model_path.exists() {
             return Ok(());
         }
-        let key = format!("{model_id}|{lang}|{}|{use_gpu}|{threads}", vocabulary.trim());
+        let key = server_key(&model_id, lang, &vocabulary, use_gpu, threads);
         let ready = {
             let state = app.state::<crate::AppState>();
             let Ok(mut server) = state.whisper_server.lock() else {
                 return Ok(());
             };
             if !server.is_running(&key) {
-                let _ = server.start(&model_path, &key, threads, lang, &vocabulary, use_gpu);
+                // Same prompt dictation will send (see `server_key`).
+                let prompt = prompt_for(lang, &vocabulary);
+                let _ = server.start(&model_path, &key, threads, lang, prompt, use_gpu);
             }
             server.is_ready()
         };
@@ -460,6 +469,17 @@ mod tests {
         // is for, so it survives.
         assert_eq!(prompt_for("bn", "কথা"), "কথা");
         assert_eq!(prompt_for("bn", "   "), "");
+    }
+
+    // The preload passes the vocabulary as typed; dictation passes it after
+    // `prompt_for`. Different keys meant the first dictation reloaded the model.
+    #[test]
+    fn preload_and_dictation_build_the_same_server_key() {
+        for (lang, vocab) in [("bn", "Zaid, Tauri"), ("ar", " claude "), ("en", "Zaid, Tauri"), ("bn", "কথা")] {
+            let preload = server_key("base", lang, vocab, true, 4);
+            let dictation = server_key("base", lang, prompt_for(lang, vocab), true, 4);
+            assert_eq!(preload, dictation, "{lang} / {vocab:?}");
+        }
     }
 
     #[test]
