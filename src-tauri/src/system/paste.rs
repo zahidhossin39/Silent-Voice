@@ -120,7 +120,7 @@ pub fn paste_at_cursor(text: &str) -> Result<(), String> {
 
 /// Raw save/restore of every clipboard format, so non-text content survives.
 #[cfg(windows)]
-mod win_clip {
+pub(crate) mod win_clip {
     use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND};
     use windows::Win32::System::DataExchange::{
         CloseClipboard, EmptyClipboard, EnumClipboardFormats, GetClipboardData, OpenClipboard,

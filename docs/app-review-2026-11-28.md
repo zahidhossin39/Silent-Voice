@@ -42,7 +42,7 @@ Labels: ✅ = checked in code by Claude. 🔁 = Gemini found it too. 📜 = the 
   `mcp.rs:392-435`, `transcripts.rs:137-139`. Two saves at once overwrite each other, and both use the same temp file. `save_summary` overwrites the Overview with no undo.
 - [x] **11. A cut-off record-only meeting looks finished at 5 minutes** ✅
   `mcp.rs:360-381`, `meeting_job.rs:145`. If you quit from the tray during recording, `duration_ms` is never set, so the agent stops after the first piece.
-- [ ] **12. Read-aloud wipes images, files and rich text from the clipboard** ✅ 🔁
+- [x] **12. Read-aloud wipes images, files and rich text from the clipboard** ✅ 🔁
   `system/tts.rs:88-105`. Paste keeps every format; read-aloud keeps plain text only.
 - [ ] **13. A big screenshot on the clipboard is lost after dictating**
   `system/paste.rs:109-111, 171-176`. The clipboard backup is dropped when it passes 64 MB (a 4K screenshot is about 66 MB because Windows lists it twice).

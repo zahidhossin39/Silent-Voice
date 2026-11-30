@@ -87,7 +87,12 @@ fn wait_modifiers_released() {}
 /// Copy the current selection via Ctrl+C without clobbering the clipboard.
 fn copy_selection() -> Result<String, String> {
     wait_modifiers_released();
+    // Windows: keep EVERY format (images, copied files, rich text), like paste
+    // does, so reading aloud never wipes a copied screenshot or file.
+    #[cfg(windows)]
+    let original = super::paste::win_clip::save();
     let mut clipboard = Clipboard::new().map_err(|e| e.to_string())?;
+    #[cfg(not(windows))]
     let original = clipboard.get_text().ok();
     // Clear so we can tell "nothing was selected" from "old clipboard text".
     let _ = clipboard.clear();
@@ -98,6 +103,12 @@ fn copy_selection() -> Result<String, String> {
     let selected = clipboard.get_text().unwrap_or_default();
 
     // Put the user's original clipboard back.
+    #[cfg(windows)]
+    if !original.is_empty() {
+        drop(clipboard);
+        super::paste::win_clip::restore(&original);
+    }
+    #[cfg(not(windows))]
     if let Some(orig) = original {
         let _ = clipboard.set_text(orig);
     }
@@ -152,6 +163,8 @@ pub fn read_selection(app: &AppHandle) {
                 return;
             }
         };
+        // Length only: the text itself never goes in the log (logs are shared in bug reports).
+        crate::logging::log_info("tts", &format!("read aloud: {} chars selected", text.chars().count()));
         if text.is_empty() {
             report(&app, "Nothing selected — highlight some text, then press the read-aloud hotkey.");
             let _ = app.emit("tts://state", "idle");
