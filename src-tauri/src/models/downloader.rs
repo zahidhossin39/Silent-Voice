@@ -595,12 +595,56 @@ async fn fetch_to_file(
     url: &str,
     dest: &std::path::Path,
     stop_flag: Option<&DownloadStopFlag>,
+    on_progress: impl FnMut(u64, u64),
+) -> Result<(), String> {
+    fetch_to_file_with(url, dest, stop_flag, STALL_AFTER, on_progress).await
+}
+
+/// No bytes for this long = the connection is dead even if it never closed
+/// (Wi-Fi switch, sleep): give up on it and retry from where we were.
+const STALL_AFTER: std::time::Duration = std::time::Duration::from_secs(30);
+
+enum Waited<T> {
+    Got(T),
+    Stopped,
+    Stalled,
+}
+
+/// Await `fut`, but look at the Pause/Cancel flag every 250 ms and give up
+/// after `limit`. Without this a stalled connection blocked forever: the flag
+/// was only read between chunks, and no chunk ever came.
+async fn wait_for<T>(fut: impl std::future::Future<Output = T>, stop_flag: Option<&DownloadStopFlag>, limit: std::time::Duration) -> Waited<T> {
+    tokio::pin!(fut);
+    let began = std::time::Instant::now();
+    loop {
+        if let Ok(v) = tokio::time::timeout(std::time::Duration::from_millis(250), &mut fut).await {
+            return Waited::Got(v);
+        }
+        if stop_flag.is_some_and(|f| f.stop.load(Ordering::Relaxed)) {
+            return Waited::Stopped;
+        }
+        if began.elapsed() >= limit {
+            return Waited::Stalled;
+        }
+    }
+}
+
+fn stopped(flag: Option<&DownloadStopFlag>) -> String {
+    if flag.is_some_and(|f| f.cancel.load(Ordering::Relaxed)) { "__cancelled__" } else { "__paused__" }.into()
+}
+
+async fn fetch_to_file_with(
+    url: &str,
+    dest: &std::path::Path,
+    stop_flag: Option<&DownloadStopFlag>,
+    stall_after: std::time::Duration,
     mut on_progress: impl FnMut(u64, u64),
 ) -> Result<(), String> {
     let tmp = part_path(dest);
 
     let client = reqwest::Client::builder()
         .user_agent("SilentVoice/0.1.6 (+https://github.com/zahidhossin39/Silent-Voice)")
+        .connect_timeout(std::time::Duration::from_secs(15))
         .build()
         .map_err(|e| e.to_string())?;
 
@@ -622,7 +666,12 @@ async fn fetch_to_file(
             req = req.header("Range", format!("bytes={resume_from}-"));
         }
 
-        let resp = match req.send().await {
+        let sent = match wait_for(req.send(), stop_flag, stall_after).await {
+            Waited::Got(r) => r.map_err(|e| e.to_string()),
+            Waited::Stopped => return Err(stopped(stop_flag)),
+            Waited::Stalled => Err(format!("the server sent no reply for {} s", stall_after.as_secs())),
+        };
+        let resp = match sent {
             Ok(r) => r,
             Err(e) => {
                 if attempt < 4 {
@@ -676,17 +725,22 @@ async fn fetch_to_file(
         let mut stream_err: Option<String> = None;
         let mut last_emit = downloaded;
 
-        while let Some(chunk) = stream.next().await {
-            if let Some(flag) = stop_flag {
-                if flag.stop.load(Ordering::Relaxed) {
+        loop {
+            let next = match wait_for(stream.next(), stop_flag, stall_after).await {
+                Waited::Got(n) => n,
+                Waited::Stopped => {
                     let _ = file.flush();
-                    drop(file);
-                    if flag.cancel.load(Ordering::Relaxed) {
-                        return Err("__cancelled__".into());
-                    } else {
-                        return Err("__paused__".into());
-                    }
+                    return Err(stopped(stop_flag));
                 }
+                Waited::Stalled => {
+                    stream_err = Some(format!("no data for {} s", stall_after.as_secs()));
+                    break;
+                }
+            };
+            let Some(chunk) = next else { break };
+            if stop_flag.is_some_and(|f| f.stop.load(Ordering::Relaxed)) {
+                let _ = file.flush();
+                return Err(stopped(stop_flag));
             }
 
             let chunk = match chunk {
@@ -790,6 +844,9 @@ mod tests {
         /// Reject the Range (what a real server does when our .part is longer
         /// than the file it currently has).
         Range416,
+        /// Send half the bytes, then go silent with the connection still open:
+        /// a stall (Wi-Fi switch, sleep), which never ends on its own.
+        Stall,
     }
 
     /// Serve `replies.len()` sequential requests on an ephemeral port, then stop.
@@ -826,6 +883,20 @@ mod tests {
                             .as_bytes(),
                         )
                         .await
+                    }
+                    Reply::Stall => {
+                        let head = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {TOTAL}\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n"
+                        );
+                        let _ = sock.write_all(head.as_bytes()).await;
+                        let _ = sock.write_all(&full[..TOTAL / 2]).await;
+                        let _ = sock.flush().await;
+                        // Hold the socket open, silent, past every test's patience.
+                        tokio::spawn(async move {
+                            tokio::time::sleep(std::time::Duration::from_secs(120)).await;
+                            drop(sock);
+                        });
+                        continue;
                     }
                     Reply::Truncated => {
                         let remaining = TOTAL - start;
@@ -878,6 +949,38 @@ mod tests {
         let port = spawn_server(replies).await;
         let url = format!("http://127.0.0.1:{port}/model.bin");
         fetch_to_file(&url, dest, None, |_, _| {}).await
+    }
+
+    #[tokio::test]
+    async fn a_stalled_connection_is_dropped_and_the_download_resumes() {
+        let dest = dest_for("stall");
+        let port = spawn_server(vec![Reply::Stall, Reply::Serve]).await;
+        let url = format!("http://127.0.0.1:{port}/model.bin");
+        let t0 = std::time::Instant::now();
+        let got = fetch_to_file_with(&url, &dest, None, std::time::Duration::from_millis(500), |_, _| {}).await;
+        assert_eq!(got, Ok(()));
+        assert!(t0.elapsed() < std::time::Duration::from_secs(10), "took {:?}", t0.elapsed());
+        assert_eq!(std::fs::read(&dest).unwrap(), body());
+        let _ = std::fs::remove_file(&dest);
+    }
+
+    #[tokio::test]
+    async fn pause_works_while_no_data_arrives() {
+        let dest = dest_for("stall-pause");
+        let port = spawn_server(vec![Reply::Stall]).await;
+        let url = format!("http://127.0.0.1:{port}/model.bin");
+        let flag = std::sync::Arc::new(DownloadStopFlag::default());
+        let f = flag.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+            f.stop.store(true, Ordering::Relaxed);
+        });
+        let t0 = std::time::Instant::now();
+        let got = fetch_to_file_with(&url, &dest, Some(&flag), std::time::Duration::from_secs(60), |_, _| {}).await;
+        assert_eq!(got, Err("__paused__".to_string()));
+        assert!(t0.elapsed() < std::time::Duration::from_secs(2), "took {:?}", t0.elapsed());
+        assert_eq!(std::fs::metadata(part_of(&dest)).unwrap().len(), (TOTAL / 2) as u64, "what arrived is kept for resume");
+        let _ = std::fs::remove_file(part_of(&dest));
     }
 
     #[tokio::test]
