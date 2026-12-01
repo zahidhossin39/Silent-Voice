@@ -209,16 +209,20 @@ pub fn format_numbers(text: &str) -> String {
     let toks: Vec<Tok> = raw_tokens.iter().map(|r| split_token(r)).collect();
     let mut words: Vec<String> = Vec::new();
     let mut word_tok: Vec<usize> = Vec::new(); // word index → token index
+    let mut ends_clause: Vec<bool> = Vec::new(); // word carries "," / "." etc.
     for (ti, t) in toks.iter().enumerate() {
         let parts = number_parts(&t.core);
         if parts.len() > 1 && parts.iter().all(|p| is_number_word(p, &units, &tens)) {
-            for p in parts {
+            let n = parts.len();
+            for (k, p) in parts.into_iter().enumerate() {
                 words.push(p);
                 word_tok.push(ti);
+                ends_clause.push(k + 1 == n && !t.trail.is_empty());
             }
         } else {
             words.push(t.core.to_lowercase());
             word_tok.push(ti);
+            ends_clause.push(!t.trail.is_empty());
         }
     }
 
@@ -229,9 +233,12 @@ pub fn format_numbers(text: &str) -> String {
         let ti = word_tok[wi];
         let tok = &toks[ti];
 
+        // A number never runs past punctuation: "twenty. Five years" is 20 then 5.
+        let stop = (wi..words.len()).find(|&k| ends_clause[k]).map_or(words.len(), |k| k + 1);
+        let words = &words[..stop];
         // Try year first (most specific), then general integer.
-        let year = parse_year(&words, wi, &units, &tens);
-        let num = parse_int(&words, wi, &units, &tens);
+        let year = parse_year(words, wi, &units, &tens);
+        let num = parse_int(words, wi, &units, &tens);
 
         let (value, consumed, is_year) = match (year, num) {
             (Some((y, yc)), Some((_, nc))) if yc >= nc => (y, yc, true),
@@ -566,6 +573,14 @@ fn phrase_at(toks: &[&str], i: usize, phrase: &str) -> Option<(usize, String)> {
     Some((words.len(), split_punct(toks[i + words.len() - 1]).1.to_string()))
 }
 
+/// Words after which a spoken symbol is plain English, not a symbol:
+/// "underscore the importance", "at sign language".
+const NOT_AFTER_SYMBOL: &[&str] = &[
+    "the", "a", "an", "this", "that", "these", "those", "our", "your", "his", "her", "their", "its",
+    "my", "how", "why", "what", "which", "who", "when", "where", "language", "languages", "up", "in",
+    "out", "off", "on", "of", "here",
+];
+
 fn symbol_words(line: &str) -> String {
     let toks: Vec<&str> = line.split_whitespace().collect();
     let mut out: Vec<String> = Vec::new();
@@ -574,6 +589,11 @@ fn symbol_words(line: &str) -> String {
     'outer: while i < toks.len() {
         for &(phrase, sym, gl, gr) in SYMBOL_WORDS {
             if let Some((n, punct)) = phrase_at(&toks, i, phrase) {
+                let next = toks.get(i + n).map(|t| split_punct(t).0.to_lowercase());
+                if matches!(sym, "_" | "-" | "@") && punct.is_empty()
+                    && next.map_or(false, |w| NOT_AFTER_SYMBOL.contains(&w.as_str())) {
+                    continue;
+                }
                 match out.last_mut() {
                     // "use the slash goal" → "use the /goal": after a filler word like "the"/"use" a
                     // spoken slash starts a command, it doesn't join ("and/or" stays joined).
@@ -663,6 +683,18 @@ fn spoken_symbols_line(line: &str) -> String {
     join_emails(out)
 }
 
+/// Everyday words that come before "at <website>" in a sentence ("sign up at
+/// github.com", "find us at example.com"); never the name part of an email.
+/// ponytail: a fixed list, so a rare name like "up@x.com" must be typed.
+const NOT_AN_EMAIL_NAME: &[&str] = &[
+    "up", "out", "in", "on", "off", "back", "down", "over", "me", "us", "you", "him", "her", "them", "it",
+    "look", "looking", "looked", "here", "there", "now", "available", "online", "live", "find", "found",
+    "visit", "go", "going", "went", "see", "more", "is", "are", "was", "were", "be", "been", "am", "and",
+    "or", "but", "the", "a", "an", "that", "this", "stay", "started", "work", "working", "home", "page",
+    "site", "website", "details", "order", "buy", "shop", "learn", "read", "apply", "register",
+    "registered", "join", "hosted", "based", "located", "listed", "posted", "published",
+];
+
 /// "<local> at <domain.tld>" → "local@domain.tld". The local part may be
 /// spoken in pieces: "john dot smith" / "john underscore smith".
 fn join_emails(toks: Vec<String>) -> String {
@@ -677,7 +709,8 @@ fn join_emails(toks: Vec<String>) -> String {
                     && SUFFIXES.contains(&tld.to_lowercase().as_str())
             })
         });
-        let local_ok = out.last().map_or(false, |p| p.chars().all(|c| c.is_alphanumeric() || "._-".contains(c)));
+        let local_ok = out.last().map_or(false, |p| p.chars().all(|c| c.is_alphanumeric() || "._-".contains(c))
+            && !NOT_AN_EMAIL_NAME.contains(&p.to_lowercase().as_str()));
         if is_at && is_domain && local_ok {
             let mut local = out.pop().unwrap();
             // Pull "john dot" / "john underscore" pieces back into the local part.
@@ -824,6 +857,10 @@ pub fn structure_text(text: &str) -> String {
                 }
             }
             
+            // "bite the bullet", "silver bullet", "bullet train": the word, not a list.
+            if p_match && phrase == "bullet" && bullet_is_a_word(&result[..chars[i].0], if j < chars.len() { &result[chars[j].0..] } else { "" }) {
+                p_match = false;
+            }
             if p_match {
                 let prev_char = if i > 0 { Some(chars[i - 1].1) } else { None };
                 let next_char = if j < chars.len() { Some(chars[j].1) } else { None };
@@ -925,7 +962,21 @@ pub fn structure_text(text: &str) -> String {
     let mut i = 0;
     while i < chars2.len() {
         let c = chars2[i];
-        
+
+        // "i.e." / "e.g." stay as written: not the pronoun I, not a sentence end.
+        if (i == 0 || !chars2[i - 1].is_alphanumeric()) && i + 4 <= chars2.len() {
+            let abbr: String = chars2[i..i + 4].iter().collect::<String>().to_lowercase();
+            if (abbr == "i.e." || abbr == "e.g.") && chars2.get(i + 4).map_or(true, |c| !c.is_alphanumeric()) {
+                let mut first = chars2[i];
+                if cap_next_alpha { first = first.to_ascii_uppercase(); }
+                cap_result.push(first);
+                cap_result.extend(&chars2[i + 1..i + 4]);
+                cap_next_alpha = false;
+                i += 4;
+                continue;
+            }
+        }
+
         if (c == 'i' || c == 'I') && (i == 0 || !chars2[i - 1].is_alphanumeric()) {
             let mut j = i + 1;
             while j < chars2.len() && (chars2[j].is_alphabetic() || chars2[j] == '\'' || chars2[j] == '’') {
@@ -996,6 +1047,14 @@ pub fn structure_text(text: &str) -> String {
     }
     
     cap_result
+}
+
+fn bullet_is_a_word(before: &str, after: &str) -> bool {
+    let prev = before.split_whitespace().last().unwrap_or("").to_lowercase();
+    let next = after.split_whitespace().next().unwrap_or("").trim_end_matches(|c: char| c.is_ascii_punctuation()).to_lowercase();
+    matches!(prev.as_str(), "the" | "a" | "an" | "this" | "that" | "my" | "your" | "his" | "her" | "their" | "our"
+        | "its" | "silver" | "magic" | "rubber" | "single" | "stray" | "every" | "each" | "no" | "one")
+        || matches!(next.as_str(), "train" | "trains" | "proof" | "wound" | "hole" | "holes" | "journal")
 }
 
 /// A spoken command at the very END of a dictation.
@@ -1354,4 +1413,42 @@ second line";
         assert!(corrected_phrases(pasted, "something else").is_empty());
     }
 
+    // Review #24: ordinary sentences the formatter used to rewrite.
+    #[test]
+    fn a_word_before_at_a_website_is_not_an_email() {
+        assert_eq!(spoken_symbols("Sign up at github.com today"), "Sign up at github.com today");
+        assert_eq!(spoken_symbols("find us at example.com"), "find us at example.com");
+        assert_eq!(spoken_symbols("mail Zaid at Gmail.com"), "mail zaid@gmail.com");
+        assert_eq!(spoken_symbols("write to info at acme.com"), "write to info@acme.com");
+    }
+
+    #[test]
+    fn a_full_stop_between_numbers_keeps_them_apart() {
+        assert_eq!(format_numbers("I counted twenty. Five years later"), "I counted 20. 5 years later");
+        assert_eq!(format_numbers("we sold twenty five."), "we sold 25.");
+    }
+
+    #[test]
+    fn symbol_words_in_normal_sentences_stay_words() {
+        assert_eq!(spoken_symbols("I want to underscore the importance of this"), "I want to underscore the importance of this");
+        assert_eq!(spoken_symbols("she learned at sign language class"), "she learned at sign language class");
+        assert_eq!(spoken_symbols("my underscore file dot txt"), "my_file.txt");
+        assert_eq!(spoken_symbols("zaid at sign home"), "zaid@home");
+    }
+
+    #[test]
+    fn bullet_in_an_idiom_is_not_a_list() {
+        assert_eq!(structure_text("we had to bite the bullet and ship"), "We had to bite the bullet and ship");
+        assert_eq!(structure_text("it is no silver bullet"), "It is no silver bullet");
+        assert_eq!(structure_text("groceries bullet milk bullet eggs"), "Groceries
+- Milk
+- Eggs");
+    }
+
+    #[test]
+    fn i_e_and_e_g_are_kept_as_written() {
+        assert_eq!(structure_text("use a short name, i.e. this one"), "Use a short name, i.e. this one");
+        assert_eq!(structure_text("fruit, e.g. apples"), "Fruit, e.g. apples");
+        assert_eq!(structure_text("i think so"), "I think so");
+    }
 }

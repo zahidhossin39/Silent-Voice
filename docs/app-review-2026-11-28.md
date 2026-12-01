@@ -69,7 +69,7 @@ Labels: ✅ = checked in code by Claude. 🔁 = Gemini found it too. 📜 = the 
   `lib.rs:1821-1832`. It can overlap a meeting or file transcription on the same recognizer.
 - [x] **23. Qwen3-ASR restarts llama-server without taking the shared turn** 🔁
   `llm/llama.rs:267-283`. A meeting piece and a local-AI dictation knock each other out.
-- [ ] **24. Text formatting mistakes** ✅
+- [x] **24. Text formatting mistakes** ✅
   `system/textfmt.rs`:
   - "Sign up at github.com" → "Sign up@github.com" (`:668-699`)
   - "twenty. Five years" → "25 years" (`:209-223`)
