@@ -162,7 +162,7 @@ export interface ApiProvider {
 }
 
 // ---------- Text replacements (spoken trigger → inserted text) ----------
-// e.g. { trigger: "my email", replacement: "zahidhosson28@gmail.com" }.
+// e.g. { trigger: "my email", replacement: "jane@example.com" }.
 // Applied to the transcript after AI processing, just before pasting.
 export interface TextReplacement {
   id: string;

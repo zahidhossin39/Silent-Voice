@@ -125,7 +125,7 @@ Labels: ✅ = checked in code by Claude. 🔁 = Gemini found it too. 📜 = the 
   `inline_unix.rs:186-193`.
 - [ ] **47. Mac: whole field text read with no size cap** ❓
   `ax.rs:274`.
-- [ ] **48. A personal-looking email address in a code comment** ✅
+- [x] **48. A personal-looking email address in a code comment** ✅
   `src/types/index.ts:165`.
 
 - [ ] **49. Cloud speech-to-text never falls back to Parakeet/Moonshine/SenseVoice when the cloud fails** ✅ (Gemini)
