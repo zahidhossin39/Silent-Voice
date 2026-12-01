@@ -221,6 +221,11 @@ pub fn rewrite(instruction: &str, text: &str) -> String {
         Ok(e) => e,
         Err(_) => return text.to_string(),
     };
+    // A character outside T5's vocabulary (a Chinese name, an emoji, "{")
+    // encodes as <unk> and would be dropped from the output: keep the words.
+    if c.tokenizer.token_to_id("<unk>").map_or(false, |unk| encoding.get_ids().contains(&unk)) {
+        return text.to_string();
+    }
 
     let input_ids: Vec<i64> = encoding.get_ids().iter().map(|&x| x as i64).collect();
     let attn: Vec<i64> = encoding.get_attention_mask().iter().map(|&x| x as i64).collect();
@@ -482,6 +487,18 @@ mod tests {
         let t = "  One here.  Two here.\nThree";
         let joined: String = split_sentences(t).into_iter().map(|r| &t[r]).collect();
         assert_eq!(joined, t);
+    }
+
+    // Review #27: characters T5 can't encode became <unk> and were dropped.
+    #[test]
+    fn words_the_model_cannot_read_are_kept() {
+        let input = "Send the file to 张伟 tomorrow please.";
+        let out = correct(input);
+        if !is_loaded() {
+            println!("words_the_model_cannot_read_are_kept skip: model missing");
+            return;
+        }
+        assert!(out.contains("张伟"), "name dropped: {out}");
     }
 
     #[test]

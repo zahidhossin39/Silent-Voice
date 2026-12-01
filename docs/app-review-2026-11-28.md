@@ -80,7 +80,7 @@ Labels: ✅ = checked in code by Claude. 🔁 = Gemini found it too. 📜 = the 
   `system/hotkey.rs:166-175`.
 - [x] **26. A GECToR insertion deletes the punctuation before it** ✅ 🔁
   `proofread.rs:306-310`. Example: "home. Was" → "homeI Was".
-- [ ] **27. CoEdIT silently drops characters its vocabulary doesn't know**
+- [x] **27. CoEdIT silently drops characters its vocabulary doesn't know**
   `coedit.rs:176, 299`.
 - [x] **28. Changing GECToR sensitivity keeps the old underlines** ✅ 🔁
   `gector.rs:165-169`.
