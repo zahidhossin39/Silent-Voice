@@ -20,6 +20,10 @@ $path = if ([IO.Path]::IsPathRooted($File)) { $File } else { Join-Path $root $Fi
 $orig = [IO.File]::ReadAllBytes($path)
 $utf8 = New-Object System.Text.UTF8Encoding($false)
 $text = $utf8.GetString($orig)
+# A multi-line -Find typed with plain newlines still matches a CRLF file.
+if ($text.Contains("`r`n") -and -not $Find.Contains("`r`n")) {
+    $Find = $Find.Replace("`n", "`r`n"); $Replace = $Replace.Replace("`n", "`r`n")
+}
 $count = ([regex]::Matches($text, [regex]::Escape($Find))).Count
 if ($count -eq 0) { Write-Host "mutate: -Find text not in $File" -ForegroundColor Red; exit 2 }
 if ($count -gt 1 -and -not $All) { Write-Host "mutate: -Find text occurs $count times in $File (use -All, or a longer -Find)" -ForegroundColor Red; exit 2 }
