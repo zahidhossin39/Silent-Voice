@@ -140,7 +140,7 @@ Labels: ✅ = checked in code by Claude. 🔁 = Gemini found it too. 📜 = the 
   `system/tts.rs:334-363`.
 - [x] **54. Settings voice list hides voices downloaded from the Hugging Face store** (Gemini)
   `settings/catalog.tsx:601-645`.
-- [ ] **55. Cancelling an update leaves "Updating…" until the download ends** (Gemini)
+- [x] **55. Cancelling an update leaves "Updating…" until the download ends** (Gemini)
   `stores/updateStore.ts:43-84`.
 - [ ] **56. Cancelling a paused speaker-model or Qwen3-ASR download leaves `.part` files** (Gemini)
   `models/downloader.rs:298-488`.

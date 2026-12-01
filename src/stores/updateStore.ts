@@ -24,7 +24,10 @@ interface UpdateState {
 // current download, then skip install + relaunch so nothing is applied.
 // ponytail: true mid-download abort would need a Rust-side cancel token in the
 // updater plugin; the install-boundary cancel is the honest ceiling here.
-let cancelRequested = false;
+// Each Update click is a numbered run; Cancel ends the current run at once
+// (the UI stops showing "Updating…"), and only the current run may install,
+// so a cancelled download still finishing can never install after a new click.
+let currentRun = 0;
 
 export const useUpdateStore = create<UpdateState>((set) => ({
   available: false,
@@ -39,18 +42,20 @@ export const useUpdateStore = create<UpdateState>((set) => ({
     set({ available, version, dismissed: false });
   },
   installNow: async () => {
-    cancelRequested = false;
+    const run = ++currentRun;
+    const live = () => run === currentRun;
     set({ installing: true, error: null, progress: -1 });
     try {
       const update = await check();
       if (!update) {
-        set({ installing: false, available: false, version: null });
+        if (live()) set({ installing: false, available: false, version: null });
         return;
       }
 
       let total = 0;
       let got = 0;
       await update.download((e) => {
+        if (!live()) return;
         if (e.event === "Started") {
           total = e.data.contentLength ?? 0;
           set({ progress: total > 0 ? 0 : -1 });
@@ -62,25 +67,25 @@ export const useUpdateStore = create<UpdateState>((set) => ({
         }
       });
 
-      if (cancelRequested) {
-        // Downloaded bytes are discarded by never installing them.
+      if (!live()) {
+        // Cancelled: the downloaded bytes are discarded by never installing them.
         try {
           await update.close();
         } catch {
           /* close is best-effort */
         }
-        set({ installing: false, progress: -1 });
         return;
       }
 
       await update.install();
       await relaunch();
     } catch (error) {
-      set({ installing: false, progress: -1, error: String(error) });
+      if (live()) set({ installing: false, progress: -1, error: String(error) });
     }
   },
   cancel: () => {
-    cancelRequested = true;
+    currentRun++;
+    set({ installing: false, progress: -1 });
   },
   dismiss: () => set({ dismissed: true }),
 }));
