@@ -142,7 +142,7 @@ Labels: ✅ = checked in code by Claude. 🔁 = Gemini found it too. 📜 = the 
   `settings/catalog.tsx:601-645`.
 - [x] **55. Cancelling an update leaves "Updating…" until the download ends** (Gemini)
   `stores/updateStore.ts:43-84`.
-- [ ] **56. Cancelling a paused speaker-model or Qwen3-ASR download leaves `.part` files** (Gemini)
+- [x] **56. Cancelling a paused speaker-model or Qwen3-ASR download leaves `.part` files** (Gemini)
   `models/downloader.rs:298-488`.
 - [ ] **57. The suggestion popup is cut off at the right screen edge and flips on a monitor placed above the main one** (Gemini)
   `system/squiggle.rs:1068-1072, 1214-1218`.

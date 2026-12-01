@@ -456,6 +456,19 @@ pub fn delete_gector_model() -> Result<(), String> {
     Ok(())
 }
 
+/// The folder whose `.part` files belong to `model_id`, for downloads that save
+/// under their own file names there (several files, or names from the URL).
+fn part_dir(model_id: &str) -> Option<std::path::PathBuf> {
+    match model_id {
+        "vad" => Some(registry::vad_dir()),
+        "coedit" => Some(registry::coedit_dir()),
+        "gector" => Some(registry::gector_dir()),
+        "speakers" => Some(registry::diarize_dir()),
+        id if registry::stt_engine(id) == registry::SttEngine::LlamaAsr => Some(registry::stt_model_dir(id)),
+        _ => None,
+    }
+}
+
 pub fn clean_part_and_emit_cancelled(app: &AppHandle, model_id: &str) {
     // Cancelling an already-PAUSED download has no live transfer to stop, so the
     // dest path is gone with it — the .part has to be found by name across every
@@ -470,13 +483,7 @@ pub fn clean_part_and_emit_cancelled(app: &AppHandle, model_id: &str) {
         registry::sherpa_voice_dir(model_id).join("model.onnx.part"),
     ];
 
-    let extra_dir = match model_id {
-        "vad" => Some(registry::vad_dir()),
-        "coedit" => Some(registry::coedit_dir()),
-        "gector" => Some(registry::gector_dir()),
-        _ => None,
-    };
-    if let Some(dir) = extra_dir {
+    if let Some(dir) = part_dir(model_id) {
         if let Ok(entries) = std::fs::read_dir(&dir) {
             for e in entries.flatten() {
                 let p = e.path();
@@ -861,6 +868,15 @@ mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
+
+    // Review #56: cancelling a paused speaker-model or Qwen3-ASR download left its .part files.
+    #[test]
+    fn a_cancelled_paused_download_sweeps_its_own_folder() {
+        assert_eq!(part_dir("speakers"), Some(registry::diarize_dir()));
+        assert_eq!(part_dir("qwen3-asr-0.6b"), Some(registry::stt_model_dir("qwen3-asr-0.6b")));
+        assert_eq!(part_dir("vad"), Some(registry::vad_dir()));
+        assert_eq!(part_dir("base.en"), None, "single-file models are found by name");
+    }
 
     const TOTAL: usize = 1000;
 
