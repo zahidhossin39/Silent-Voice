@@ -90,7 +90,7 @@ Labels: ✅ = checked in code by Claude. 🔁 = Gemini found it too. 📜 = the 
   `inline_check.rs:1054, 1458-1463`. Offsets are counted in Unicode characters, but apps count differently.
 - [x] **31. Fix all capitalizes mid-sentence words at the top of a scrolled field**
   `inline_check.rs:1015-1019, 1385-1411`.
-- [ ] **32. A CoEdIT reload blocks underlines for about 9 s; Alt+Shift+G and the mouse hook stay on when proofreading is off** ✅
+- [x] **32. A CoEdIT reload blocks underlines for about 9 s; Alt+Shift+G and the mouse hook stay on when proofreading is off** ✅
 - [ ] **33. Onboarding problems:** 🔁
   - download progress stays at 0% (`Onboarding.tsx:142-150`)
   - a failed download is never shown (`:143-144`)

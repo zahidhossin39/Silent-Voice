@@ -1913,11 +1913,8 @@ pub fn run() {
             if let Ok(s) = Shortcut::from_str(&defaults.paste_last_hotkey) {
                 let _ = app.global_shortcut().register(s);
             }
-            // The underline jump key; the page re-syncs the saved choice.
-            #[cfg(windows)]
-            if let Ok(s) = Shortcut::from_str(&defaults.jump_hotkey) {
-                let _ = app.global_shortcut().register(s);
-            }
+            // The underline jump key is registered by the page's settings sync,
+            // and only while inline proofreading is on (review #32).
             if defaults.tts_enabled {
                 if let Ok(shortcut) = Shortcut::from_str(&defaults.tts_hotkey) {
                     let _ = app.global_shortcut().register(shortcut);

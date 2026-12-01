@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 import { useSettingsStore } from "../stores/settingsStore";
-import { syncShortcut } from "../stores/hotkeyStore";
+import { jumpKeyOn, syncShortcut } from "../stores/hotkeyStore";
 import {
   recommendDeviceDefaults,
   updateRuntimeConfig,
@@ -203,8 +203,8 @@ export function useRuntimeSync() {
   }, [pasteLastHotkey]);
 
   useEffect(() => {
-    void syncShortcut("jump", () => setJumpHotkey(jumpHotkey, jumpEnabled));
-  }, [jumpHotkey, jumpEnabled]);
+    void syncShortcut("jump", () => setJumpHotkey(jumpHotkey, jumpKeyOn({ jump_enabled: jumpEnabled, inline_proofread: inlineProofread })));
+  }, [jumpHotkey, jumpEnabled, inlineProofread]);
 
   useEffect(() => {
     setPopupTheme(popupTheme);

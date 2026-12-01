@@ -171,35 +171,63 @@ fn accent_colorref(accent: (u8, u8, u8)) -> u32 {
 // this module.
 pub use super::inline_types::{Category, OverlayAction, SquiggleInfo};
 
-/// The wheel hook lives on its own thread with nothing but a message pump.
+/// Thread id of the running wheel hook, 0 = none.
+static WHEEL_THREAD: Mutex<u32> = Mutex::new(0);
+
+/// Install or remove the system-wide mouse hook. It only serves underlines
+/// (scroll hides them, a click closes a keyboard card), so it runs only
+/// while inline proofreading is on (review #32): otherwise every mouse event
+/// on the PC would still pass through this process.
+///
+/// The hook lives on its own thread with nothing but a message pump.
 /// A low-level hook is dispatched through the installing thread's message
 /// queue, and Windows skips (and may drop) a hook whose thread does not respond
 /// within LowLevelHooksTimeout (~300ms) — the overlay thread blocks up to 500ms
 /// waiting on its channel, so it cannot host this.
-fn spawn_wheel_hook() {
-    std::thread::spawn(|| unsafe {
-        let hinst = match GetModuleHandleW(None) {
-            Ok(h) => h,
-            Err(e) => {
-                crate::logging::log_error("squiggle", &format!("wheel hook GetModuleHandleW: {e}"));
-                return;
+pub fn set_wheel_hook(on: bool) {
+    use windows::Win32::System::Threading::GetCurrentThreadId;
+    use windows::Win32::UI::WindowsAndMessaging::{PostThreadMessageW, PM_NOREMOVE, WM_QUIT};
+    let Ok(mut tid) = WHEEL_THREAD.lock() else { return };
+    if on && *tid == 0 {
+        let (tx, rx) = channel::<u32>();
+        std::thread::spawn(move || unsafe {
+            let mut msg = MSG::default();
+            // Create this thread's queue first, so a quit posted right after
+            // install is never lost.
+            let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
+            let hook = match GetModuleHandleW(None)
+                .and_then(|h| SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook), HINSTANCE(h.0), 0))
+            {
+                Ok(h) => h,
+                Err(e) => {
+                    crate::logging::log_error("squiggle", &format!("mouse hook install failed: {e}"));
+                    let _ = tx.send(0);
+                    return;
+                }
+            };
+            let _ = tx.send(GetCurrentThreadId());
+            while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
             }
-        };
-        if let Err(e) = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook), HINSTANCE(hinst.0), 0) {
-            crate::logging::log_error("squiggle", &format!("SetWindowsHookExW failed: {e}"));
-            return;
+            let _ = UnhookWindowsHookEx(hook);
+        });
+        *tid = rx.recv().unwrap_or(0);
+    } else if !on && *tid != 0 {
+        unsafe {
+            let _ = PostThreadMessageW(*tid, WM_QUIT, WPARAM(0), LPARAM(0));
         }
-        let mut msg = MSG::default();
-        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
-            let _ = TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-        }
-    });
+        *tid = 0;
+    }
+}
+
+#[cfg(test)]
+fn wheel_hook_running() -> bool {
+    WHEEL_THREAD.lock().map(|t| *t != 0).unwrap_or(false)
 }
 
 pub fn spawn(action_tx: Sender<OverlayAction>) -> Sender<Vec<SquiggleInfo>> {
     let (tx, rx) = channel::<Vec<SquiggleInfo>>();
-    spawn_wheel_hook();
     // Restart on panic: a dead overlay thread means squiggles freeze at
     // stale positions forever (and the watcher's channel disconnects).
     std::thread::spawn(move || loop {
@@ -1530,6 +1558,19 @@ mod card_tests {
 #[cfg(test)]
 mod popup_place_tests {
     use super::*;
+
+    // Review #32: the mouse hook stayed installed with proofreading off.
+    #[test]
+    fn the_mouse_hook_comes_and_goes_with_proofreading() {
+        set_wheel_hook(true);
+        assert!(wheel_hook_running());
+        set_wheel_hook(true); // idempotent
+        set_wheel_hook(false);
+        assert!(!wheel_hook_running());
+        set_wheel_hook(true);
+        assert!(wheel_hook_running());
+        set_wheel_hook(false);
+    }
     use crate::system::inline_types::Category;
 
     fn word(x: i32, y: i32) -> SquiggleInfo {

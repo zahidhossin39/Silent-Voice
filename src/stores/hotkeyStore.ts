@@ -14,11 +14,17 @@ export const useHotkeyStore = create<Record<ShortcutKind, string | null>>(() => 
   jump: null,
 }));
 
+/** The jump key is held only while underlines are on (review #32): with
+ *  proofreading off, Alt+Shift+G stays free for other apps. */
+export function jumpKeyOn(s: { jump_enabled: boolean; inline_proofread: boolean }): boolean {
+  return s.jump_enabled && s.inline_proofread;
+}
+
 function register(kind: ShortcutKind, accelerator: string): Promise<void> {
   const s = useSettingsStore.getState().settings;
   if (kind === "hotkey") return setHotkey(accelerator);
   if (kind === "paste_last") return setPasteLastHotkey(accelerator);
-  if (kind === "jump") return setJumpHotkey(accelerator, s.jump_enabled);
+  if (kind === "jump") return setJumpHotkey(accelerator, jumpKeyOn(s));
   return setTts(s.active_tts_voice ?? "", accelerator, s.tts_enabled);
 }
 

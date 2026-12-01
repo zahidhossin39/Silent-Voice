@@ -56,33 +56,72 @@ impl LintWorker {
     pub fn spawn<L, N>(debounce: Duration, lint: L, notify: N) -> Self
     where
         L: Fn(&LintJob, &dyn Fn() -> bool) -> Option<(Vec<ProofIssue>, LintTiming)> + Send + 'static,
-        N: Fn(LintResult) + Send + 'static,
+        N: Fn(LintResult) + Send + Sync + 'static,
     {
         Self::spawn_with_slow(debounce, Duration::ZERO, lint, None, notify)
     }
 
     /// Like `spawn`, plus a slow phase (clarity rewrites) for jobs that ask
     /// for it. It starts only after `idle` passes with no newer text, so it
-    /// never delays the normal underlines or runs while the user types, and
-    /// its result is sent as a second `LintResult` for the same job.
+    /// never runs while the user types, and its result is sent as a second
+    /// `LintResult` for the same job. It runs on its own thread (review #32):
+    /// a CoEdIT load inside it can't be cancelled, and on the lint thread it
+    /// held back every newer underline for seconds.
     pub fn spawn_with_slow<L, N>(debounce: Duration, idle: Duration, lint: L, slow: Option<Slow>, notify: N) -> Self
     where
         L: Fn(&LintJob, &dyn Fn() -> bool) -> Option<(Vec<ProofIssue>, LintTiming)> + Send + 'static,
-        N: Fn(LintResult) + Send + 'static,
+        N: Fn(LintResult) + Send + Sync + 'static,
     {
         let (tx, rx) = channel::<LintJob>();
         let latest = Arc::new(AtomicU64::new(0));
+        let notify = Arc::new(notify);
+        let slow_tx = slow.map(|slow| {
+            let (stx, srx) = channel::<(LintJob, Vec<ProofIssue>, LintTiming, Instant)>();
+            let current = latest.clone();
+            let notify = notify.clone();
+            std::thread::spawn(move || {
+                while let Ok(mut handoff) = srx.recv() {
+                    // Newest handoff wins.
+                    while let Ok(newer) = srx.try_recv() {
+                        handoff = newer;
+                    }
+                    let (job, issues, timing, started) = handoff;
+                    let stale = || current.load(Ordering::SeqCst) != job.gen;
+                    // Wait out `idle`; any newer text makes this job stale.
+                    let until = Instant::now() + idle;
+                    while !stale() {
+                        let left = until.saturating_duration_since(Instant::now());
+                        if left.is_zero() {
+                            break;
+                        }
+                        std::thread::sleep(left.min(Duration::from_millis(10)));
+                    }
+                    if stale() {
+                        continue;
+                    }
+                    let t = Instant::now();
+                    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| slow(&job, &issues, &stale))) {
+                        Ok(extra) if !extra.is_empty() && !stale() => {
+                            let mut all = issues;
+                            all.extend(extra);
+                            notify(make_result(&job, all, timing, started, Some(t.elapsed().as_millis())));
+                        }
+                        Ok(_) => {}
+                        Err(p) => crate::logging::log_error(
+                            "inline_check",
+                            &format!("rewrite panicked: {}", crate::logging::panic_msg(&*p)),
+                        ),
+                    }
+                }
+            });
+            stx
+        });
         let current = latest.clone();
         std::thread::spawn(move || {
-            // A job that arrived while waiting out the slow phase's idle time.
-            let mut next: Option<LintJob> = None;
             loop {
-                let mut job = match next.take() {
-                    Some(j) => j,
-                    None => match rx.recv() {
-                        Ok(j) => j,
-                        Err(_) => return,
-                    },
+                let mut job = match rx.recv() {
+                    Ok(j) => j,
+                    Err(_) => return,
                 };
                 // Trailing debounce: wait until no newer text arrives for `debounce`.
                 loop {
@@ -110,44 +149,9 @@ impl LintWorker {
                         continue;
                     }
                 };
-                let result = |issues: Vec<ProofIssue>, rewrite_ms: Option<u128>| LintResult {
-                    gen,
-                    text: job.text.clone(),
-                    issues,
-                    timing,
-                    waited_ms: started.duration_since(job.submitted).as_millis(),
-                    total_ms: job.submitted.elapsed().as_millis(),
-                    submitted: job.submitted,
-                    rewrite_ms,
-                };
-                let Some(slow) = slow.as_ref().filter(|_| job.rewrites) else {
-                    notify(result(issues, None));
-                    continue;
-                };
-                notify(result(issues.clone(), None));
-                match rx.recv_timeout(idle) {
-                    Ok(newer) => {
-                        next = Some(newer);
-                        continue;
-                    }
-                    Err(RecvTimeoutError::Timeout) => {}
-                    Err(RecvTimeoutError::Disconnected) => return,
-                }
-                if stale() {
-                    continue;
-                }
-                let t = Instant::now();
-                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| slow(&job, &issues, &stale))) {
-                    Ok(extra) if !extra.is_empty() && !stale() => {
-                        let mut all = issues;
-                        all.extend(extra);
-                        notify(result(all, Some(t.elapsed().as_millis())));
-                    }
-                    Ok(_) => {}
-                    Err(p) => crate::logging::log_error(
-                        "inline_check",
-                        &format!("rewrite panicked: {}", crate::logging::panic_msg(&*p)),
-                    ),
+                notify(make_result(&job, issues.clone(), timing, started, None));
+                if let Some(stx) = slow_tx.as_ref().filter(|_| job.rewrites) {
+                    let _ = stx.send((job, issues, timing, started));
                 }
             }
         });
@@ -181,6 +185,19 @@ impl LintWorker {
 
     pub fn is_current(&self, gen: u64) -> bool {
         self.latest.load(Ordering::SeqCst) == gen
+    }
+}
+
+fn make_result(job: &LintJob, issues: Vec<ProofIssue>, timing: LintTiming, started: Instant, rewrite_ms: Option<u128>) -> LintResult {
+    LintResult {
+        gen: job.gen,
+        text: job.text.clone(),
+        issues,
+        timing,
+        waited_ms: started.duration_since(job.submitted).as_millis(),
+        total_ms: job.submitted.elapsed().as_millis(),
+        submitted: job.submitted,
+        rewrite_ms,
     }
 }
 
@@ -407,6 +424,36 @@ mod tests {
         w.submit("ab".into(), "", &[], "balanced", true);
         assert_eq!(rx.recv_timeout(t).unwrap(), ("ab".into(), 1, false));
         assert_eq!(rx.recv_timeout(t).unwrap(), ("ab".into(), 2, true));
+    }
+
+    // Review #32: a CoEdIT reload inside the rewrite phase can't be
+    // cancelled, and it ran on the lint thread, so new underlines waited
+    // about 9 s behind it.
+    #[test]
+    fn a_slow_rewrite_never_delays_the_next_lint() {
+        let (tx, rx) = channel();
+        let (started_tx, started_rx) = channel();
+        let started_tx = std::sync::Mutex::new(started_tx);
+        let w = LintWorker::spawn_with_slow(
+            Duration::from_millis(1),
+            Duration::from_millis(1),
+            |_, _| Some((vec![issue(0, 1)], LintTiming::default())),
+            Some(Box::new(move |_, _, _| {
+                let _ = started_tx.lock().unwrap().send(());
+                std::thread::sleep(Duration::from_millis(1500)); // ignores cancel, like a model load
+                vec![issue(2, 3)]
+            })),
+            move |r| { let _ = tx.send((r.text, r.rewrite_ms.is_some())); },
+        );
+        w.submit("a".into(), "", &[], "balanced", true);
+        assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), ("a".into(), false));
+        started_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        let t = Instant::now();
+        w.submit("b".into(), "", &[], "balanced", false);
+        assert_eq!(rx.recv_timeout(Duration::from_secs(3)).unwrap(), ("b".into(), false));
+        assert!(t.elapsed() < Duration::from_millis(500), "lint waited {:?} behind the rewrite", t.elapsed());
+        // The stale rewrite for "a" is dropped, not sent.
+        assert!(rx.recv_timeout(Duration::from_millis(1700)).is_err());
     }
 
     #[test]

@@ -612,6 +612,7 @@ fn watcher(app: AppHandle) {
                 last_rewrites = rewrites;
                 last_text.clear();
             }
+            crate::system::squiggle::set_wheel_hook(enabled);
             if !enabled {
                 if was_active {
                     let _ = overlay_tx.send(Vec::new());
