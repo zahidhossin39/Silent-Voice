@@ -177,6 +177,17 @@ fn split_sentences(text: &str) -> Vec<std::ops::Range<usize>> {
     out
 }
 
+/// The highest-scoring token, skipping NaN scores (comparing a NaN used to
+/// panic); None when every score is NaN.
+fn best_token(logits: &[f32]) -> Option<i64> {
+    logits
+        .iter()
+        .enumerate()
+        .filter(|(_, v)| !v.is_nan())
+        .max_by(|a, b| a.1.total_cmp(b.1))
+        .map(|(i, _)| i as i64)
+}
+
 /// Run one CoEdIT instruction ("Fix grammar", "Make the sentence clear", ...)
 /// on `text`. Returns `text` unchanged when the model is missing, fails, or
 /// produces something the guards below reject.
@@ -332,12 +343,9 @@ pub fn rewrite(instruction: &str, text: &str) -> String {
         let last = cur - 1;
         let base = last * vocab;
         
-        let next = logits_data[base..base+vocab]
-            .iter()
-            .enumerate()
-            .max_by(|a, b| a.1.partial_cmp(b.1).unwrap())
-            .map(|(i, _)| i as i64)
-            .unwrap();
+        let Some(next) = best_token(&logits_data[base..base + vocab]) else {
+            return text.to_string(); // every score NaN: keep the user's words
+        };
 
         if next == 1 {
             finished = true;
@@ -499,6 +507,13 @@ mod tests {
             return;
         }
         assert!(out.contains("张伟"), "name dropped: {out}");
+    }
+
+    // Review #58: a NaN score panicked the decode step.
+    #[test]
+    fn a_nan_score_is_skipped_not_a_panic() {
+        assert_eq!(best_token(&[0.1, f32::NAN, 0.9, 0.3]), Some(2));
+        assert_eq!(best_token(&[f32::NAN, f32::NAN]), None);
     }
 
     #[test]

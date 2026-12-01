@@ -138,7 +138,7 @@ fn replace_case_insensitive(haystack: &str, needle: &str, replacement: &str) -> 
     let need_lower = needle.to_lowercase();
     // If lowercasing shifted byte lengths (non-ASCII), fall back to a plain
     // case-sensitive replace to avoid slicing at an invalid boundary.
-    if hay_lower.len() != haystack.len() {
+    if hay_lower.len() != haystack.len() || need_lower.len() != needle.len() {
         return haystack.replace(needle, replacement);
     }
 
@@ -162,7 +162,7 @@ fn replace_case_insensitive(haystack: &str, needle: &str, replacement: &str) -> 
         }
         result.push_str(&haystack[last..idx]);
         result.push_str(replacement);
-        let mut after = idx + needle.len();
+        let mut after = end;
         // Whisper closes a lone trigger with punctuation ("my email" → "My
         // email."): drop it only when it ends the whole text, so the value pastes
         // alone. A "?" and anything mid-sentence ("my email, then…") stay.
@@ -181,6 +181,17 @@ fn replace_case_insensitive(haystack: &str, needle: &str, replacement: &str) -> 
 #[cfg(test)]
 mod replacement_tests {
     use super::apply_replacements;
+
+    // Review #58: "İ" is 2 bytes but lowercases to 3 ("i" + a combining dot), so
+    // the end of a match used to land inside a character and panic.
+    #[test]
+    fn a_trigger_whose_lowercase_is_longer_never_panics() {
+        let p = vec![("İ".to_string(), "I".to_string())];
+        assert_eq!(apply_replacements("x i\u{307} y", &p), "x i\u{307} y");
+        // A non-ASCII text takes the plain (case-sensitive) path and still works.
+        let p = vec![("İstanbul".to_string(), "Istanbul".to_string())];
+        assert_eq!(apply_replacements("I flew to İstanbul.", &p), "I flew to Istanbul.");
+    }
 
     #[test]
     fn whole_words_only() {

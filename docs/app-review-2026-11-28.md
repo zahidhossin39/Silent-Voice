@@ -146,7 +146,7 @@ Labels: ✅ = checked in code by Claude. 🔁 = Gemini found it too. 📜 = the 
   `models/downloader.rs:298-488`.
 - [ ] **57. The suggestion popup is cut off at the right screen edge and flips on a monitor placed above the main one** (Gemini)
   `system/squiggle.rs:1068-1072, 1214-1218`.
-- [ ] **58. Rare panics: CoEdIT on NaN scores (`coedit.rs:288`), and snippets with unusual non-ASCII case (`hotkey.rs:165`)** (Gemini)
+- [x] **58. Rare panics: CoEdIT on NaN scores (`coedit.rs:288`), and snippets with unusual non-ASCII case (`hotkey.rs:165`)** (Gemini)
 - [ ] **59. Clipboard file-copy leaks memory handles on an error path** (Gemini; Claude's reviewer called this file fine)
   `system/clipboard_file.rs:56-105`.
 
