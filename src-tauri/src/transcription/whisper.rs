@@ -35,7 +35,7 @@ pub async fn transcribe_dispatch(
             stt_api_key,
             stt_cloud_model,
             audio_path,
-            prompt_for(language, vocabulary),
+            cloud_prompt(language, vocabulary, use_vocabulary),
             language,
         )
         .await
@@ -45,7 +45,8 @@ pub async fn transcribe_dispatch(
             // downloaded, transcribe with it instead so the user never loses
             // their words — and tell them what happened.
             Err(cloud_err) => {
-                if registry::model_path(model_id).exists() {
+                // Any downloaded engine counts (Parakeet, Moonshine, SenseVoice…), not only Whisper .bin files.
+                if registry::stt_installed(model_id) {
                     crate::logging::log_error(
                         "stt",
                         &format!("cloud STT failed, falling back to local '{model_id}': {cloud_err}"),
@@ -236,6 +237,11 @@ pub async fn transcribe(
 /// So the prompt is only passed when it could plausibly belong to the target
 /// language's script. An all-ASCII vocabulary is useless to a non-Latin
 /// language anyway, which makes dropping it free.
+/// The vocabulary prompt for a cloud request: empty when "Use custom vocabulary" is off.
+fn cloud_prompt<'a>(language: &str, vocabulary: &'a str, use_vocabulary: bool) -> &'a str {
+    if use_vocabulary { prompt_for(language, vocabulary) } else { "" }
+}
+
 fn prompt_for<'a>(language: &str, vocabulary: &'a str) -> &'a str {
     // Of the languages this app offers, the ones not written in Latin script.
     const NON_LATIN: [&str; 10] =
@@ -462,6 +468,26 @@ pub async fn preload(app: &AppHandle) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Review #49: the cloud request carried the vocabulary with the toggle off.
+    #[test]
+    fn the_cloud_gets_no_vocabulary_when_it_is_off() {
+        assert_eq!(cloud_prompt("en", "Zaid, Tauri", false), "");
+        assert_eq!(cloud_prompt("en", "Zaid, Tauri", true), "Zaid, Tauri");
+    }
+
+    // Review #49: a cloud failure only fell back to Whisper .bin models. Runs
+    // against this PC's models; skips where Parakeet isn't downloaded (CI).
+    #[test]
+    fn a_downloaded_parakeet_model_counts_for_the_fallback() {
+        let id = "parakeet-tdt-0.6b-v2";
+        if !registry::sherpa_stt_installed(id) {
+            println!("skip: {id} not downloaded");
+            return;
+        }
+        assert!(!registry::model_path(id).exists(), "the old check (a .bin file) misses it");
+        assert!(registry::stt_installed(id));
+    }
 
     // The bug this guards: an ASCII vocabulary romanised Bangla dictation.
     #[test]
