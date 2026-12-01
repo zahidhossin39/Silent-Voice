@@ -109,7 +109,7 @@ Labels: ✅ = checked in code by Claude. 🔁 = Gemini found it too. 📜 = the 
   `MeetingOverview.tsx:67`.
 - [x] **39. A model in use can be removed with no warning; the Hugging Face detail page removes on one click**
   `hf/HfBrowser.tsx:741-1335`.
-- [ ] **40. Two Hugging Face models with the same file name overwrite each other**
+- [x] **40. Two Hugging Face models with the same file name overwrite each other**
   `hf/HfBrowser.tsx:1142-1151`.
 - [x] **41. Old API keys stay in a hidden localStorage copy**
   `stores/tauriStorage.ts:23-61`.
