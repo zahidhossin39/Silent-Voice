@@ -268,6 +268,8 @@ pub async fn transcribe_asr(app: &tauri::AppHandle, wav: &Path, model_id: &str, 
     use base64::Engine;
     use tauri::Manager;
     let (model, mmproj) = crate::models::registry::llama_asr_paths(model_id).ok_or(format!("model '{model_id}' is not downloaded"))?;
+    // Held from the model swap until the answer, so local AI writing can't swap the model mid-request.
+    let _turn = crate::LOCAL_LLM_TURN.lock().await;
     let started = {
         let state = app.state::<crate::AppState>();
         let mut server = state.llama.lock().map_err(|e| e.to_string())?;

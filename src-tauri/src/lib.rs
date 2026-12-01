@@ -298,8 +298,9 @@ pub async fn run_local_llm(
     llm::openai::chat(&llm::llama::base_url(), "", model_id, system_prompt, text).await
 }
 
-/// Taken to start the local model and, for short dictation calls, to use it.
-static LOCAL_LLM_TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+/// Taken to start the local model and, for short calls (dictation AI, Qwen3-ASR), to use it.
+/// Lock order: `stt_gate` first, then this; nothing holding this may wait on `stt_gate`.
+pub(crate) static LOCAL_LLM_TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// Start the bundled llama-server with `model_id` unless it already runs it.
 pub async fn ensure_local_llm(app: &AppHandle, model_id: &str) -> Result<(), String> {

@@ -67,7 +67,7 @@ Labels: ✅ = checked in code by Claude. 🔁 = Gemini found it too. 📜 = the 
   `transcription/server.rs:133-146`. It never checks whether the process already exited.
 - [x] **22. Keep-warm decode runs without the engine lock** ✅
   `lib.rs:1821-1832`. It can overlap a meeting or file transcription on the same recognizer.
-- [ ] **23. Qwen3-ASR restarts llama-server without taking the shared turn** 🔁
+- [x] **23. Qwen3-ASR restarts llama-server without taking the shared turn** 🔁
   `llm/llama.rs:267-283`. A meeting piece and a local-AI dictation knock each other out.
 - [ ] **24. Text formatting mistakes** ✅
   `system/textfmt.rs`:
