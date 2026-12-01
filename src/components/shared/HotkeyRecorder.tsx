@@ -173,7 +173,13 @@ export default function HotkeyRecorder({ value, onChange, error, presets = PTT_P
       <div
         onClick={() => setRecording(true)}
         tabIndex={0}
-        onFocus={() => setRecording(true)}
+        // Enter/Space start recording; plain focus doesn't, so Tab passes through.
+        onKeyDown={(e) => {
+          if (!recording && (e.key === "Enter" || e.key === " ")) {
+            e.preventDefault();
+            setRecording(true);
+          }
+        }}
         role="button"
         aria-label="Click to record hotkey"
         className={`flex min-w-[196px] cursor-pointer items-center justify-between gap-2 rounded-lg border px-3 py-2 transition focus:outline-none ${
