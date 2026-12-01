@@ -119,7 +119,7 @@ Labels: ✅ = checked in code by Claude. 🔁 = Gemini found it too. 📜 = the 
   `models/downloader.rs:238-249`.
 - [x] **44. Mac/Linux: orphan whisper-server is never cleaned up after a crash** ❓
   `system/job.rs:188-192`.
-- [ ] **45. Linux inline checker never sees a focused field; non-ASCII fixes get cut** ❓ 🔁
+- [x] **45. Linux inline checker never sees a focused field; non-ASCII fixes get cut** ❓ 🔁
   `atspi.rs:331-340, 599-607`.
 - [ ] **46. Mac: clicking the suggestion popup can't apply a fix** ❓
   `inline_unix.rs:186-193`.

@@ -73,6 +73,8 @@ extern "C" {
     fn g_free(mem: *mut c_void);
     fn g_error_free(err: *mut c_void);
     fn g_main_context_iteration(context: *mut c_void, may_block: c_int) -> c_int;
+    fn g_main_context_new() -> *mut c_void;
+    fn g_main_context_push_thread_default(context: *mut c_void);
 }
 
 type EventCb = unsafe extern "C" fn(*mut AtspiEventPrefix, *mut c_void);
@@ -98,6 +100,8 @@ struct Api {
     get_name: unsafe extern "C" fn(Accessible, *mut GError) -> *mut c_char,
     delete_text: unsafe extern "C" fn(*mut c_void, c_int, c_int, *mut GError) -> c_int,
     insert_text: unsafe extern "C" fn(*mut c_void, c_int, *const c_char, c_int, *mut GError) -> c_int,
+    /// Moves AT-SPI's D-Bus traffic onto a context we own (see `init`).
+    set_main_context: Option<unsafe extern "C" fn(*mut c_void)>,
 }
 
 static API: OnceLock<Option<Api>> = OnceLock::new();
@@ -143,6 +147,9 @@ fn load() -> Option<Api> {
         get_name: sym!(lib, b"atspi_accessible_get_name\0"),
         delete_text: sym!(lib, b"atspi_editable_text_delete_text\0"),
         insert_text: sym!(lib, b"atspi_editable_text_insert_text\0"),
+        set_main_context: unsafe { lib.get::<unsafe extern "C" fn(*mut c_void)>(b"atspi_set_main_context\0") }
+            .ok()
+            .map(|s| *s),
         _lib: lib,
     };
     Some(api)
@@ -157,6 +164,8 @@ fn api() -> Option<&'static Api> {
 // from another thread, and this makes that structural instead of a convention.
 thread_local! {
     static FOCUSED: RefCell<Accessible> = const { RefCell::new(std::ptr::null_mut()) };
+    /// The watcher's own main context, which AT-SPI dispatches on (see `init`).
+    static CONTEXT: std::cell::Cell<*mut c_void> = const { std::cell::Cell::new(std::ptr::null_mut()) };
 }
 
 unsafe extern "C" fn on_focus(event: *mut AtspiEventPrefix, _user: *mut c_void) {
@@ -301,6 +310,15 @@ pub fn init() -> bool {
         return false;
     };
     unsafe {
+        // AT-SPI's events must dispatch on THIS thread, which reads FOCUSED.
+        // On the default context they never did: tao owns that context on the
+        // GTK main thread, so `pump` could not iterate it, and `on_focus` ran
+        // on the main thread and wrote the main thread's copy of FOCUSED
+        // (review #45). A context of our own, made thread-default here before
+        // init and handed to libatspi after, keeps all of it on this thread.
+        let ctx = g_main_context_new();
+        g_main_context_push_thread_default(ctx);
+        CONTEXT.with(|c| c.set(ctx));
         // Non-zero means the accessibility bus could not be reached.
         if (api.init)() != 0 {
             crate::logging::log_info(
@@ -309,6 +327,10 @@ pub fn init() -> bool {
                  On GTK desktops: gsettings set org.gnome.desktop.interface toolkit-accessibility true",
             );
             return false;
+        }
+        match api.set_main_context {
+            Some(set) => set(ctx),
+            None => crate::logging::log_error("atspi", "libatspi has no atspi_set_main_context; focus events may not arrive"),
         }
         let listener = (api.listener_new)(on_focus, std::ptr::null_mut(), std::ptr::null_mut());
         if listener.is_null() {
@@ -331,8 +353,9 @@ pub fn init() -> bool {
 pub fn pump() {
     unsafe {
         // Bounded so a storm of events cannot stall the poll loop.
+        let ctx = CONTEXT.with(|c| c.get());
         for _ in 0..64 {
-            if g_main_context_iteration(std::ptr::null_mut(), 0) == 0 {
+            if g_main_context_iteration(ctx, 0) == 0 {
                 break;
             }
         }
@@ -596,16 +619,21 @@ impl ElementRef {
                 g_object_unref(editable);
                 return false;
             }
-            let c = c_str(replacement);
-            let mut err: GError = std::ptr::null_mut();
-            let inserted = (api.insert_text)(
-                editable,
-                start as c_int,
-                c.as_ptr(),
-                replacement.chars().count() as c_int,
-                &mut err,
-            ) != 0;
-            clear_err(err);
+            // The length is in BYTES: GTK/ATK read that many bytes, so a char
+            // count cut non-ASCII text short ("naïve" -> "naïv", or an invalid
+            // UTF-8 tail that was refused after the delete). Review #45.
+            let insert = |text: &str| -> bool {
+                let c = c_str(text);
+                let mut err: GError = std::ptr::null_mut();
+                let ok = (api.insert_text)(editable, start as c_int, c.as_ptr(), text.len() as c_int, &mut err) != 0;
+                clear_err(err);
+                ok
+            };
+            let inserted = insert(replacement);
+            if !inserted {
+                // Put the original words back rather than leave a hole.
+                insert(expected);
+            }
             g_object_unref(editable);
             inserted
         }
