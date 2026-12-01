@@ -107,7 +107,7 @@ Labels: ✅ = checked in code by Claude. 🔁 = Gemini found it too. 📜 = the 
   `Modes.tsx:314-318`.
 - [x] **38. Summarize silently falls back to a cloud model when the chosen local model was deleted**
   `MeetingOverview.tsx:67`.
-- [ ] **39. A model in use can be removed with no warning; the Hugging Face detail page removes on one click**
+- [x] **39. A model in use can be removed with no warning; the Hugging Face detail page removes on one click**
   `hf/HfBrowser.tsx:741-1335`.
 - [ ] **40. Two Hugging Face models with the same file name overwrite each other**
   `hf/HfBrowser.tsx:1142-1151`.

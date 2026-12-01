@@ -1057,8 +1057,18 @@ async fn download_llm_model(
 }
 
 #[tauri::command]
-async fn delete_llm_model(model_id: String) -> Result<(), String> {
+async fn delete_llm_model(app: AppHandle, model_id: String) -> Result<(), String> {
+    release_local_model(&app, &model_id).await;
     downloader::delete_llm_model(&model_id)
+}
+
+/// Wait for any local-model call to finish, then stop llama-server if it has
+/// `model_id` open, so its file can be deleted (review #39).
+async fn release_local_model(app: &AppHandle, model_id: &str) {
+    let _turn = LOCAL_LLM_TURN.lock().await;
+    if let Ok(mut server) = app.state::<AppState>().llama.lock() {
+        server.release(model_id);
+    }
 }
 
 /// Run a downloaded local model through the bundled llama.cpp engine. Used by
@@ -1122,7 +1132,9 @@ async fn download_stt_archive(
 }
 
 #[tauri::command]
-async fn delete_model(model_id: String) -> Result<(), String> {
+async fn delete_model(app: AppHandle, model_id: String) -> Result<(), String> {
+    // Qwen3-ASR runs in llama-server too.
+    release_local_model(&app, &model_id).await;
     downloader::delete_model(&model_id)
 }
 
