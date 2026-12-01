@@ -99,19 +99,19 @@ Labels: ✅ = checked in code by Claude. 🔁 = Gemini found it too. 📜 = the 
   - the download can start before the hardware scan finishes (`:68-70`)
 - [x] **34. Tabbing through the hotkey recorder sets the hotkey to Tab** 🔁
   `shared/HotkeyRecorder.tsx:170-172`.
-- [ ] **35. Voice "Preview" plays the active voice, not the one in the row** 🔁
+- [x] **35. Voice "Preview" plays the active voice, not the one in the row** 🔁
   `ModelStore.tsx:273-284`, `tts.rs:165-181`.
 - [x] **36. The style editor closes and loses edits when a drag-select ends outside it; Esc in its dropdown closes the whole editor**
   `Modes.tsx:341-344, 284-290, 527-543`.
 - [x] **37. The style editor's "Test" uses the wrong model** 🔁
   `Modes.tsx:314-318`.
-- [ ] **38. Summarize silently falls back to a cloud model when the chosen local model was deleted**
+- [x] **38. Summarize silently falls back to a cloud model when the chosen local model was deleted**
   `MeetingOverview.tsx:67`.
 - [ ] **39. A model in use can be removed with no warning; the Hugging Face detail page removes on one click**
   `hf/HfBrowser.tsx:741-1335`.
 - [ ] **40. Two Hugging Face models with the same file name overwrite each other**
   `hf/HfBrowser.tsx:1142-1151`.
-- [ ] **41. Old API keys stay in a hidden localStorage copy**
+- [x] **41. Old API keys stay in a hidden localStorage copy**
   `stores/tauriStorage.ts:23-61`.
 - [ ] **42. Slow commands run on the main thread and freeze the window**
   `lib.rs:342-344, 1067-1100` (`copy_diagnostics` and the meeting list).

@@ -174,24 +174,42 @@ pub fn read_selection(app: &AppHandle) {
     });
 }
 
-/// Speak an explicit string with the active voice (Settings "Test voice").
-pub fn speak_text(app: &AppHandle, text: String) {
+/// Speak an explicit string (Settings "Test voice", Model Store "Preview").
+/// `voice_id` picks a voice for this one sample; None uses the active voice.
+pub fn speak_text(app: &AppHandle, text: String, voice_id: Option<String>) {
     let state = app.state::<AppState>();
     if state.tts.speaking.load(Ordering::SeqCst) {
         stop(app);
         return;
     }
-    let voice_id = state
+    let active = state
         .config
         .lock()
         .map(|c| c.tts_voice_id.clone())
         .unwrap_or_default();
+    let voice_id = voice_to_speak(voice_id, active);
     let voice = if voice_id.is_empty() { None } else { resolve_voice(&voice_id) };
     let Some(voice) = voice else {
         report(app, "No voice downloaded — pick one in Model Store → Text-to-Speech.");
         return;
     };
     spawn_playback(app, voice, text);
+}
+
+/// The voice a sample plays in: the one asked for (a Model Store row), else the active one.
+fn voice_to_speak(requested: Option<String>, active: String) -> String {
+    requested.filter(|v| !v.is_empty()).unwrap_or(active)
+}
+
+#[cfg(test)]
+mod voice_tests {
+    // Review #35: every row's Preview played the active voice.
+    #[test]
+    fn a_preview_plays_its_own_voice() {
+        assert_eq!(super::voice_to_speak(Some("en_GB-alba".into()), "en_US-amy".into()), "en_GB-alba");
+        assert_eq!(super::voice_to_speak(None, "en_US-amy".into()), "en_US-amy");
+        assert_eq!(super::voice_to_speak(Some(String::new()), "en_US-amy".into()), "en_US-amy");
+    }
 }
 
 /// A downloaded voice, resolved to whichever bundled engine can speak it.

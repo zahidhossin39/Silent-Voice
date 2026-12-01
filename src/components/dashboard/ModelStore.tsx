@@ -276,7 +276,8 @@ function TtsCard({
       // A voice can only pronounce its own language — English text through a
       // Bangla model comes out as gibberish, which reads as a broken voice.
       await ttsSpeakText(
-        TTS_SAMPLE_TEXT[voice.language] ?? TTS_SAMPLE_TEXT.default
+        TTS_SAMPLE_TEXT[voice.language] ?? TTS_SAMPLE_TEXT.default,
+        voice.id
       );
     } finally {
       setPlaying(false);

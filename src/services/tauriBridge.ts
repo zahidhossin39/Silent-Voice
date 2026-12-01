@@ -504,9 +504,11 @@ export async function deleteTtsModel(voiceId: string): Promise<void> {
 
 
 /** Speak an explicit string with the active voice (Settings "Test voice"). */
-export async function ttsSpeakText(text: string): Promise<void> {
+/** Speak `text` once. `voiceId` picks the voice for this sample (Model Store
+ *  Preview); without it the active voice speaks. */
+export async function ttsSpeakText(text: string, voiceId?: string): Promise<void> {
   if (!isTauri()) return;
-  await invoke<void>("tts_speak_text", { text });
+  await invoke<void>("tts_speak_text", { text, voiceId: voiceId ?? null });
 }
 
 /** One spelling/grammar issue found by Harper. Offsets are CHAR indices

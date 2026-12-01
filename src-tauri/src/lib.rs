@@ -889,8 +889,8 @@ fn tts_resume(app: AppHandle) {
 }
 
 #[tauri::command]
-fn tts_speak_text(app: AppHandle, text: String) {
-    system::tts::speak_text(&app, text);
+fn tts_speak_text(app: AppHandle, text: String, voice_id: Option<String>) {
+    system::tts::speak_text(&app, text, voice_id);
 }
 
 #[tauri::command]
