@@ -44,6 +44,9 @@ install_deb() {
   # apt runs as the _apt user, which must be able to read the file.
   chmod 644 "$tmp/silent-voice.deb"
   chmod 755 "$tmp"
+  # A stale package list names dependency versions the mirror has since
+  # dropped (404). A failed refresh still lets the install try.
+  as_root apt-get update -q || say "Could not refresh the package list; trying anyway"
   as_root apt-get install -y "$tmp/silent-voice.deb" || fail "apt could not install the package."
   LAUNCH="silent-voice"
 }
