@@ -113,7 +113,7 @@ Labels: ✅ = checked in code by Claude. 🔁 = Gemini found it too. 📜 = the 
   `hf/HfBrowser.tsx:1142-1151`.
 - [x] **41. Old API keys stay in a hidden localStorage copy**
   `stores/tauriStorage.ts:23-61`.
-- [ ] **42. Slow commands run on the main thread and freeze the window**
+- [x] **42. Slow commands run on the main thread and freeze the window**
   `lib.rs:342-344, 1067-1100` (`copy_diagnostics` and the meeting list).
 - [ ] **43. Tar archive symlinks can write outside the models folder** (needs a tampered archive) ✅
   `models/downloader.rs:238-249`.

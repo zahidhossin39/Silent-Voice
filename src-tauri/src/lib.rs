@@ -363,7 +363,7 @@ async fn recommend_device_defaults() -> hardware::DeviceRecommendation {
 
 /// One pasteable blob of app + system info and the tail of the log, so a
 /// non-technical user reporting a problem can share everything at once.
-#[tauri::command]
+#[tauri::command(async)]
 fn copy_diagnostics(state: State<AppState>) -> String {
     format!("{}--- recent log ---\n{}\n", diagnostics_header(&state), crate::logging::recent(400))
 }
@@ -1240,23 +1240,23 @@ fn meeting_set_people(app: AppHandle, id: i64, others: Option<u32>) -> Result<()
 }
 
 /// Ids of the meetings that mention `query`, newest first.
-#[tauri::command]
+#[tauri::command(async)]
 fn meetings_search(query: String) -> Vec<i64> {
     transcripts::search(&query)
 }
 
 /// A stretch of one meeting track, or both mixed (no speaker), as WAV bytes (an ArrayBuffer in the page).
-#[tauri::command]
+#[tauri::command(async)]
 fn meeting_audio_clip(id: i64, speaker: Option<transcripts::Speaker>, start_ms: u64, end_ms: u64) -> Result<tauri::ipc::Response, String> {
     transcripts::audio_clip(id, speaker, start_ms, end_ms).map(tauri::ipc::Response::new)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn transcripts_list() -> Vec<transcripts::Transcript> {
     transcripts::list()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn transcript_get(id: i64) -> Result<transcripts::Transcript, String> {
     transcripts::load(id)
 }
@@ -2172,6 +2172,26 @@ pub fn run() {
                 system::inline_check::reset_screen_reader();
             }
         });
+}
+
+/// Commands that read every transcript, decode audio, or scan the hardware.
+/// A plain sync command runs on the main thread and freezes every window
+/// while it works (review #42), so each must be `async`.
+#[cfg(test)]
+const SLOW_COMMANDS: [&str; 5] = ["copy_diagnostics", "meetings_search", "meeting_audio_clip", "transcripts_list", "transcript_get"];
+
+#[cfg(test)]
+mod slow_command_tests {
+    #[test]
+    fn slow_commands_stay_off_the_main_thread() {
+        let src = include_str!("lib.rs").replace("\r\n", "\n");
+        for name in super::SLOW_COMMANDS {
+            let at = src.find(&format!("fn {name}(")).unwrap_or_else(|| panic!("{name} not found"));
+            let before = &src[..at];
+            let ok = before.ends_with("#[tauri::command(async)]\n") || before.ends_with("async ");
+            assert!(ok, "{name} must be #[tauri::command(async)] or async fn");
+        }
+    }
 }
 
 #[cfg(test)]
