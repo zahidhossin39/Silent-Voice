@@ -2,7 +2,7 @@ import { useState, useEffect, useMemo, useRef } from "react";
 import { Link } from "react-router-dom";
 import ProviderLogo from "../../shared/ProviderLogo";
 import ConfirmDialog from "../../shared/ConfirmDialog";
-import { hfModelId } from "./ids";
+import { hfDownloadedId, hfRepoPrefix } from "./ids";
 import Select from "../../shared/Select";
 import { useHardwareInfo } from "../../../hooks/useHardwareInfo";
 import { LLM_MODELS, retiredLlmModels } from "../../../services/catalog";
@@ -1082,13 +1082,15 @@ function HfRow({
   
   const searchId = (item.id.split("/").pop() || item.id).toLowerCase();
   const downloadedSet = track === "llm" ? downloadedLlm : downloadedStt;
-  const isDownloaded = Array.from(downloadedSet).some((id) => id.toLowerCase().includes(searchId));
+  // Downloads from this repo carry its prefix; older ones were a bare file stem.
+  const fromRepo = (id: string) => id.startsWith(hfRepoPrefix(item.id)) || id.toLowerCase().includes(searchId);
+  const isDownloaded = Array.from(downloadedSet).some(fromRepo);
 
   let inUse = false;
   if (track === "llm") {
-    inUse = modes.some((m) => m.model_source === "local" && m.model_id.toLowerCase().includes(searchId)) && isDownloaded;
+    inUse = modes.some((m) => m.model_source === "local" && fromRepo(m.model_id)) && isDownloaded;
   } else {
-    inUse = !usingCloudStt && Boolean(activeStt) && activeStt.toLowerCase().includes(searchId) && isDownloaded;
+    inUse = !usingCloudStt && Boolean(activeStt) && fromRepo(activeStt) && isDownloaded;
   }
 
   const fit = estimateFitFromParams(item.params_b, hardware, name);
@@ -1193,7 +1195,8 @@ function HfDetail({ details, hardware, track }: { details: HfModelDetails; hardw
   const selectStt = (id: string) =>
     setSettings({ active_stt_model: id, stt_cloud_provider_id: null });
 
-  const getModelId = (filename: string) => hfModelId(details.id, filename, track);
+  const getModelId = (filename: string) =>
+    hfDownloadedId(details.id, filename, track, track === "stt" ? downloadedStt : downloadedLlm);
 
   const [readmeExpanded, setReadmeExpanded] = useState(false);
 
