@@ -29,6 +29,11 @@ export function createTauriStorage(fileName = "settings.json"): StateStorage {
                   await store.save();
                 }
               }
+              // Once the file holds the data, drop the webview copy: it is a
+              // stale, unencrypted second copy of the API keys.
+              if ((await store.get(name)) != null) {
+                window.localStorage.removeItem(name);
+              }
               return store;
             } catch (e) {
               console.error("Tauri store load failed", e);
