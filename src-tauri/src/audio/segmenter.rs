@@ -55,12 +55,17 @@ pub struct Segmenter {
 impl Segmenter {
     /// Clear all progress and return the generation new workers must carry.
     pub fn reset(&self) -> usize {
-        if let Ok(mut done) = self.done.lock() {
+        // All under the `done` lock, the generation bumped first: a stale
+        // worker's commit or fail (which check the generation under this lock)
+        // then lands entirely before or entirely after, never in between.
+        let done = self.done.lock();
+        let generation = self.generation.fetch_add(1, Ordering::Relaxed) + 1;
+        if let Ok(mut done) = done {
             *done = Progress::default();
         }
         self.failed.store(false, Ordering::Relaxed);
         self.stop.store(false, Ordering::Relaxed);
-        self.generation.fetch_add(1, Ordering::Relaxed) + 1
+        generation
     }
 
     fn is_current(&self, generation: usize) -> bool {
@@ -78,6 +83,15 @@ impl Segmenter {
         match self.done.lock() {
             Ok(done) => (done.text.clone(), done.consumed_16k),
             Err(_) => (Vec::new(), 0),
+        }
+    }
+
+    /// A chunk failed: only the dictation it belongs to falls back to one pass.
+    fn fail(&self, generation: usize) {
+        if let Ok(_done) = self.done.lock() {
+            if self.is_current(generation) {
+                self.failed.store(true, Ordering::Relaxed);
+            }
         }
     }
 
@@ -198,7 +212,7 @@ pub fn spawn(app: AppHandle, seg: Arc<Segmenter>, cfg: ChunkCfg, generation: usi
             };
             let cut = cut_frame * vad::FRAME;
 
-            match transcribe_chunk(&app, &pending[..cut], &cfg).await {
+            match transcribe_chunk(&app, &pending[..cut], &cfg, generation).await {
                 Ok(text) => {
                     // Filler (a breath heard as "Mm-hmm."): keep this audio and
                     // send it again with the next chunk, which gives it the
@@ -223,7 +237,7 @@ pub fn spawn(app: AppHandle, seg: Arc<Segmenter>, cfg: ChunkCfg, generation: usi
                 }
                 Err(e) => {
                     crate::logging::log_error("segmenter", &format!("chunk STT failed: {e}"));
-                    seg.failed.store(true, Ordering::Relaxed);
+                    seg.fail(generation);
                     return;
                 }
             }
@@ -269,11 +283,14 @@ async fn transcribe_chunk(
     app: &AppHandle,
     chunk: &[f32],
     cfg: &ChunkCfg,
+    generation: usize,
 ) -> Result<String, String> {
     let Some(trimmed) = crate::audio::gate::trim_silence(chunk, cfg.input_sensitivity) else {
         return Ok(String::new());
     };
-    let path = registry::audio_dir().join("chunk.wav");
+    // One file per dictation: a stale worker still decoding the last
+    // dictation's chunk must not have its audio overwritten by the new one.
+    let path = registry::audio_dir().join(format!("chunk-{generation}.wav"));
     capture::write_wav(&path, &trimmed)?;
     // Always local: the caller only starts this worker for local STT, since
     // chunking a paid cloud endpoint would multiply the request count.
@@ -293,6 +310,7 @@ async fn transcribe_chunk(
         "",
     )
     .await;
+    let _ = std::fs::remove_file(&path);
     let audio_secs = trimmed.len() as f64 / 16000.0;
     let ms = t.elapsed().as_millis();
     let ratio = if audio_secs > 0.0 {
@@ -310,6 +328,18 @@ async fn transcribe_chunk(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Review #50: a chunk failing for the last dictation must not mark the new one.
+    #[test]
+    fn a_stale_chunk_failure_leaves_the_new_dictation_alone() {
+        let seg = Segmenter::default();
+        let old = seg.reset();
+        let new = seg.reset();
+        seg.fail(old);
+        assert!(!seg.failed.load(Ordering::Relaxed));
+        seg.fail(new);
+        assert!(seg.failed.load(Ordering::Relaxed));
+    }
 
     fn frames(speech: usize, silence: usize) -> Vec<bool> {
         let mut m = vec![true; speech];

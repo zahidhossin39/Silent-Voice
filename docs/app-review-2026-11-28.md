@@ -130,7 +130,7 @@ Labels: ✅ = checked in code by Claude. 🔁 = Gemini found it too. 📜 = the 
 
 - [ ] **49. Cloud speech-to-text never falls back to Parakeet/Moonshine/SenseVoice when the cloud fails** ✅ (Gemini)
   `transcription/whisper.rs:48` checks only for a Whisper `ggml-*.bin` file. Also `:38` sends the vocabulary prompt even when "Use custom vocabulary" is off.
-- [ ] **50. A stale chunk failure from the last dictation can switch off chunking for the new one** ✅ (Gemini)
+- [x] **50. A stale chunk failure from the last dictation can switch off chunking for the new one** ✅ (Gemini)
   `audio/segmenter.rs:222` sets `failed` without the `is_current` check that `commit` has. Overlapping chunks also share one `chunk.wav` (`:266`).
 - [ ] **51. Startup preloads `base.en` (never downloaded) when settings arrive late** ✅ 📜 (Gemini)
   `lib.rs:139, 1788-1798`. 8 startups in the logs did this, so the first dictation after them was cold.
