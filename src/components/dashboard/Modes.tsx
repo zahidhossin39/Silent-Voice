@@ -9,7 +9,7 @@ import { useModelStore } from "../../stores/modelStore";
 import { localLlmGenerate, apiGenerate } from "../../services/tauriBridge";
 import { LLM_MODELS, retiredLlmModels } from "../../services/catalog";
 import { formatGB } from "../../services/format";
-import { SAMPLE_INPUT } from "../../services/modes";
+import { SAMPLE_INPUT, apiModel } from "../../services/modes";
 import { ModelPicker as CloudModelPicker, isChatModel, useProviders } from "./providers/shared";
 import type { HardwareInfo, LlmModel, Mode, ModelSource } from "../../types";
 
@@ -49,7 +49,7 @@ export default function Modes() {
       if (m.model_source === "api") {
         const p = providers.find((p) => p.id === m.provider_id);
         if (!p) throw new Error("No provider");
-        out = await apiGenerate(p.base_url, p.api_key, m.api_model || p.model, m.system_prompt, SAMPLE_INPUT);
+        out = await apiGenerate(p.base_url, p.api_key, apiModel(m, p), m.system_prompt, SAMPLE_INPUT);
       } else {
         out = await localLlmGenerate(m.model_id, m.system_prompt, SAMPLE_INPUT);
       }
@@ -282,12 +282,16 @@ function Editor({
   const [testOut, setTestOut] = useState<string | null>(null);
 
   useEffect(() => {
+    // An open dropdown inside handles Esc first and marks it (defaultPrevented).
     function onKey(e: KeyboardEvent) {
-      if (e.key === "Escape") onCancel();
+      if (e.key === "Escape" && !e.defaultPrevented) onCancel();
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [onCancel]);
+  // Close on a backdrop click only when the press also started there: a text
+  // selection dragged out of the panel ends with a click on the backdrop.
+  const pressedBackdrop = useRef(false);
 
   const providerApi = useProviders();
   const provider =
@@ -314,7 +318,7 @@ function Editor({
         out = await apiGenerate(
           provider.base_url,
           provider.api_key,
-          provider.model,
+          apiModel(mode, provider),
           mode.system_prompt,
           SAMPLE_INPUT
         );
@@ -340,7 +344,8 @@ function Editor({
     // the app's own minimum window height (560px).
     <div
       className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/60 p-4"
-      onClick={onCancel}
+      onMouseDown={(e) => { pressedBackdrop.current = e.target === e.currentTarget; }}
+      onClick={(e) => { if (pressedBackdrop.current && e.target === e.currentTarget) onCancel(); }}
     >
       <div
         role="dialog"
@@ -531,14 +536,18 @@ function ModelPicker({
         setOpen(false);
       }
     }
+    // Capture + preventDefault: takes Esc before the editor around it (see Select).
     function onKey(e: KeyboardEvent) {
-      if (e.key === "Escape") setOpen(false);
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setOpen(false);
+      }
     }
     window.addEventListener("mousedown", onDocDown);
-    window.addEventListener("keydown", onKey);
+    window.addEventListener("keydown", onKey, true);
     return () => {
       window.removeEventListener("mousedown", onDocDown);
-      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("keydown", onKey, true);
     };
   }, [open]);
 

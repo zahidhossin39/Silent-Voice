@@ -1,4 +1,10 @@
-import type { Mode } from "../types";
+import type { ApiProvider, Mode } from "../types";
+
+/** A cloud style's own model, else the provider's default. Dictation and both
+ *  Test buttons use this, so a test runs the model dictation will run. */
+export function apiModel(mode: Mode, provider?: ApiProvider): string {
+  return mode.api_model || provider?.model || "";
+}
 
 export const SAMPLE_INPUT =
   "um so i think we should like push the release to friday you know cause the uh login thing is still broken";

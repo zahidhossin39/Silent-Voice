@@ -97,13 +97,13 @@ Labels: ✅ = checked in code by Claude. 🔁 = Gemini found it too. 📜 = the 
   - a hotkey conflict is never shown (`:62, 378-385`)
   - a model is picked before it is downloaded (`:263-266`)
   - the download can start before the hardware scan finishes (`:68-70`)
-- [ ] **34. Tabbing through the hotkey recorder sets the hotkey to Tab** 🔁
+- [x] **34. Tabbing through the hotkey recorder sets the hotkey to Tab** 🔁
   `shared/HotkeyRecorder.tsx:170-172`.
 - [ ] **35. Voice "Preview" plays the active voice, not the one in the row** 🔁
   `ModelStore.tsx:273-284`, `tts.rs:165-181`.
-- [ ] **36. The style editor closes and loses edits when a drag-select ends outside it; Esc in its dropdown closes the whole editor**
+- [x] **36. The style editor closes and loses edits when a drag-select ends outside it; Esc in its dropdown closes the whole editor**
   `Modes.tsx:341-344, 284-290, 527-543`.
-- [ ] **37. The style editor's "Test" uses the wrong model** 🔁
+- [x] **37. The style editor's "Test" uses the wrong model** 🔁
   `Modes.tsx:314-318`.
 - [ ] **38. Summarize silently falls back to a cloud model when the chosen local model was deleted**
   `MeetingOverview.tsx:67`.

@@ -40,8 +40,13 @@ export default function Select({
         setOpen(false);
       }
     }
+    // Capture phase + preventDefault: an open list takes Esc before a dialog
+    // around it, which then skips it (a handled Esc closes only the list).
     function onKey(e: KeyboardEvent) {
-      if (e.key === "Escape") setOpen(false);
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setOpen(false);
+      }
     }
     const rect = rootRef.current?.getBoundingClientRect();
     if (rect) {
@@ -53,10 +58,10 @@ export default function Select({
       ?.querySelector('[aria-selected="true"]')
       ?.scrollIntoView({ block: "nearest" });
     window.addEventListener("mousedown", onDocDown);
-    window.addEventListener("keydown", onKey);
+    window.addEventListener("keydown", onKey, true);
     return () => {
       window.removeEventListener("mousedown", onDocDown);
-      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("keydown", onKey, true);
     };
   }, [open]);
 

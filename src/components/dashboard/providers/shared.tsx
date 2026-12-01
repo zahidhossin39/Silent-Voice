@@ -295,6 +295,7 @@ export function ModelPicker({
       e.preventDefault();
       pick(rows[active]);
     } else if (e.key === "Escape" && !inline) {
+      e.preventDefault(); // closes only this list, not a dialog around it
       setOpen(false);
     }
   };

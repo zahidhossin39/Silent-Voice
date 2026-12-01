@@ -19,11 +19,7 @@ import {
 } from "../services/tauriBridge";
 import type { ResolvedAppProfile } from "../services/tauriBridge";
 import type { Mode, ApiProvider } from "../types";
-
-/** A cloud style's own model, else the provider's default. */
-function apiModel(mode: Mode, provider?: ApiProvider): string {
-  return mode.api_model || provider?.model || "";
-}
+import { apiModel } from "../services/modes";
 
 // Resolve a mode the same way set_active_mode does: for "api" modes pull the
 // provider's base URL / key / model; local modes use the mode's own model id.
