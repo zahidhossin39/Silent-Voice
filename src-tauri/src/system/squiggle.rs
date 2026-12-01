@@ -1114,11 +1114,7 @@ fn run(rx: &Receiver<Vec<SquiggleInfo>>, action_tx: &Sender<OverlayAction>) {
 
                         let n_rows = picker_rows.len() as i32;
                         let height = get_popup_height(n_rows, true);
-                        let x = info.x;
-                        let mut y = info.y - height - 6;
-                        if y < 0 {
-                            y = info.y + info.h + SQUIGGLE_H + 2;
-                        }
+                        let (x, y) = popup_origin(info, height, work_area_at(info.x, info.y));
                         POPUP_POS_X.store(x, Ordering::Relaxed);
                         POPUP_POS_Y.store(y, Ordering::Relaxed);
 
@@ -1230,6 +1226,30 @@ fn popup_still_valid(popup: &Popup, new_infos: &[SquiggleInfo], old_infos: &[Squ
     }
 }
 
+/// Where the popup goes for a word: above it when it fits on the word's own
+/// monitor, else below, and slid left so it never runs off the right edge
+/// (review #57). `work` is that monitor's work area, which can start at a
+/// negative y on a monitor placed above the main one, so "fits" means
+/// `>= work.top`, not `>= 0`.
+fn popup_origin(info: &SquiggleInfo, height: i32, work: RECT) -> (i32, i32) {
+    let above = info.y - height - 6;
+    let y = if above >= work.top { above } else { info.y + info.h + SQUIGGLE_H + 2 };
+    let x = info.x.min(work.right - POPUP_W).max(work.left);
+    (x, y)
+}
+
+/// The work area (screen minus taskbar) of the monitor holding this point.
+unsafe fn work_area_at(x: i32, y: i32) -> RECT {
+    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+    let mon = MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST);
+    let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+    if GetMonitorInfoW(mon, &mut mi).as_bool() {
+        mi.rcWork
+    } else {
+        RECT { left: i32::MIN / 2, top: 0, right: i32::MAX / 2, bottom: i32::MAX / 2 }
+    }
+}
+
 unsafe fn show_popup(popup: &mut Popup, infos: &[SquiggleInfo], idx: usize) {
     let Some(info) = infos.get(idx) else { return };
     // No suggestions → still show the message so the user knows what's wrong.
@@ -1260,11 +1280,7 @@ unsafe fn show_popup(popup: &mut Popup, infos: &[SquiggleInfo], idx: usize) {
 
     let n = rows.len() as i32;
     let height = get_popup_height(n, false);
-    let x = info.x;
-    let mut y = info.y - height - 6;
-    if y < 0 {
-        y = info.y + info.h + SQUIGGLE_H + 2;
-    }
+    let (x, y) = popup_origin(info, height, work_area_at(info.x, info.y));
     POPUP_POS_X.store(x, Ordering::Relaxed);
     POPUP_POS_Y.store(y, Ordering::Relaxed);
 
@@ -1508,5 +1524,41 @@ mod card_tests {
         // Issue 5 wraps (two strips); issue 9 is on the first line.
         let infos = vec![s(5, 300, 20), s(5, 0, 40), s(9, 100, 20), s(1, 10, 20)];
         assert_eq!(issue_order(&infos), vec![3, 2, 0]);
+    }
+}
+
+#[cfg(test)]
+mod popup_place_tests {
+    use super::*;
+    use crate::system::inline_types::Category;
+
+    fn word(x: i32, y: i32) -> SquiggleInfo {
+        SquiggleInfo {
+            x, y, w: 40, h: 18,
+            category: Category::Spelling,
+            message: String::new(),
+            suggestions: vec![],
+            start: 0, end: 0,
+            expected: String::new(),
+        }
+    }
+
+    // Review #57: near the right edge the popup ran off screen, and on a
+    // monitor above the main one (negative y) it flipped below the word.
+    #[test]
+    fn the_popup_stays_on_the_words_monitor() {
+        let main = RECT { left: 0, top: 0, right: 1920, bottom: 1040 };
+        let upper = RECT { left: 0, top: -1080, right: 1920, bottom: 0 };
+        // Right edge: slid left so its right side is on screen.
+        let (x, _) = popup_origin(&word(1900, 500), 100, main);
+        assert_eq!(x + POPUP_W, 1920);
+        // Monitor above, room above the word: stays above (y is negative).
+        let (_, y) = popup_origin(&word(100, -500), 100, upper);
+        assert_eq!(y, -500 - 100 - 6);
+        // Top of that monitor, no room above: goes below.
+        let (_, y) = popup_origin(&word(100, -1070), 100, upper);
+        assert!(y > -1070);
+        // Ordinary case unchanged.
+        assert_eq!(popup_origin(&word(300, 500), 100, main), (300, 394));
     }
 }
