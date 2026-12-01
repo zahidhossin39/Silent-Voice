@@ -336,6 +336,22 @@ fn work(app: AppHandle, mut t: Transcript, rx: impl IntoIterator<Item = Msg>, cf
     }
 }
 
+/// The newest speaker pass per meeting. Changing the People count twice starts
+/// two passes; only the newest may save, or the slower one overwrites it.
+static PASSES: Mutex<Option<std::collections::HashMap<i64, u64>>> = Mutex::new(None);
+
+fn begin_pass(id: i64) -> u64 {
+    let mut p = PASSES.lock().unwrap_or_else(|e| e.into_inner());
+    let n = p.get_or_insert_with(Default::default).entry(id).or_insert(0);
+    *n += 1;
+    *n
+}
+
+fn is_latest_pass(id: i64, pass: u64) -> bool {
+    let p = PASSES.lock().unwrap_or_else(|e| e.into_inner());
+    p.as_ref().and_then(|m| m.get(&id)) == Some(&pass)
+}
+
 /// Label each Others line with who said it (Speaker 1, 2, ...) when the speaker
 /// models are downloaded. Runs after the meeting is saved: about 15 s per minute
 /// of audio, so the text is readable meanwhile and the labels arrive after.
@@ -345,6 +361,7 @@ pub(crate) fn tell_speakers_apart(app: &AppHandle, id: i64, split: Option<&Cfg>)
     if !crate::models::registry::diarize_installed() {
         return;
     }
+    let pass = begin_pass(id);
     use crate::system::diarize;
     let started = Instant::now();
     let dir = crate::models::registry::diarize_dir();
@@ -391,6 +408,10 @@ pub(crate) fn tell_speakers_apart(app: &AppHandle, id: i64, split: Option<&Cfg>)
     // Reloaded under the job lock: the user may have renamed it meanwhile, or
     // started Transcribe again (that run labels its own lines).
     let saved = transcribe_job::unless_running(id, "transcribing", || {
+        // A newer pass (the People count changed again) owns the labels now.
+        if !is_latest_pass(id, pass) {
+            return Err("superseded by a newer speaker pass".to_string());
+        }
         let mut t = transcripts::load(id)?;
         let others = t.lines.iter().filter(|l| l.speaker == Some(Speaker::Others));
         // The same lines as above (only renamed meanwhile): use the voice matches and splits too.
@@ -684,6 +705,16 @@ fn repunctuate(t: &mut Transcript, range: std::ops::Range<usize>, english: bool)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Review #52: two People-count changes ran two passes; the slower one won.
+    #[test]
+    fn only_the_newest_speaker_pass_may_save() {
+        let first = begin_pass(-52);
+        let second = begin_pass(-52);
+        assert!(!is_latest_pass(-52, first));
+        assert!(is_latest_pass(-52, second));
+        assert!(!is_latest_pass(-53, second), "meetings count separately");
+    }
     use crate::audio::vad::FRAME;
 
     fn line(speaker: Speaker, start_ms: u64, text: &str) -> Line {

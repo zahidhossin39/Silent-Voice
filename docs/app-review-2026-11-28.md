@@ -134,7 +134,7 @@ Labels: ✅ = checked in code by Claude. 🔁 = Gemini found it too. 📜 = the 
   `audio/segmenter.rs:222` sets `failed` without the `is_current` check that `commit` has. Overlapping chunks also share one `chunk.wav` (`:266`).
 - [x] **51. Startup preloads `base.en` (never downloaded) when settings arrive late** ✅ 📜 (Gemini)
   `lib.rs:139, 1788-1798`. 8 startups in the logs did this, so the first dictation after them was cold.
-- [ ] **52. Changing a meeting's People count twice runs two speaker passes; the slower one wins** (Gemini)
+- [x] **52. Changing a meeting's People count twice runs two speaker passes; the slower one wins** (Gemini)
   `lib.rs:1067-1078`, `meeting_job.rs:344-424`.
 - [ ] **53. Read-aloud can drop Pause/Stop pressed during synthesis** (Gemini)
   `system/tts.rs:334-363`.
