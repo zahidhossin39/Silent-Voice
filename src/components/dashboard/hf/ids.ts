@@ -26,11 +26,19 @@ export function hfModelId(repoId: string, filename: string, track: "stt" | "llm"
  * The id this file is downloaded under: the new id, or the bare file stem
  * older versions used (matched ignoring case, since old Whisper files kept
  * their case on disk). Falls back to the new id when it isn't downloaded.
+ * `builtIn` are the catalog's own ids: "ggml-small.bin" in a fine-tune repo
+ * is not the catalog's Whisper Small, so those never count as an old download.
  */
-export function hfDownloadedId(repoId: string, filename: string, track: "stt" | "llm", downloaded: Set<string>): string {
+export function hfDownloadedId(
+  repoId: string,
+  filename: string,
+  track: "stt" | "llm",
+  downloaded: Set<string>,
+  builtIn: Set<string>,
+): string {
   const id = hfModelId(repoId, filename, track);
   if (downloaded.has(id)) return id;
   const legacy = stem(filename, track).toLowerCase();
-  for (const d of downloaded) if (d.toLowerCase() === legacy) return d;
+  for (const d of downloaded) if (d.toLowerCase() === legacy && !builtIn.has(d)) return d;
   return id;
 }

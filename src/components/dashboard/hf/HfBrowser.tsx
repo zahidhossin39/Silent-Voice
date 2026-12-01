@@ -785,6 +785,10 @@ function SttRow({
   );
 }
 
+// The catalog's own models: a Hugging Face file with the same stem is not one of them.
+const CATALOG_STT_IDS = new Set(STT_MODELS.map((m) => m.id));
+const CATALOG_LLM_IDS = new Set(LLM_MODELS.map((m) => m.id));
+
 const STT_IN_USE = "This is your voice model. Dictation stops until you pick another one.";
 
 function llmInUseNote(modes: { model_source: string; model_id: string }[], id: string): string | null {
@@ -1196,7 +1200,9 @@ function HfDetail({ details, hardware, track }: { details: HfModelDetails; hardw
     setSettings({ active_stt_model: id, stt_cloud_provider_id: null });
 
   const getModelId = (filename: string) =>
-    hfDownloadedId(details.id, filename, track, track === "stt" ? downloadedStt : downloadedLlm);
+    track === "stt"
+      ? hfDownloadedId(details.id, filename, track, downloadedStt, CATALOG_STT_IDS)
+      : hfDownloadedId(details.id, filename, track, downloadedLlm, CATALOG_LLM_IDS);
 
   const [readmeExpanded, setReadmeExpanded] = useState(false);
 

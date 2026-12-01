@@ -22,11 +22,17 @@ describe("hfModelId", () => {
 
 describe("hfDownloadedId", () => {
   it("finds a copy downloaded under the old bare-stem id", () => {
-    expect(hfDownloadedId("a/b", "Foo-Q4.gguf", "llm", new Set(["foo-q4"]))).toBe("foo-q4");
-    expect(hfDownloadedId("a/b", "ggml-Foo-Q5_0.bin", "stt", new Set(["Foo-Q5_0"]))).toBe("Foo-Q5_0");
+    expect(hfDownloadedId("a/b", "Foo-Q4.gguf", "llm", new Set(["foo-q4"]), new Set())).toBe("foo-q4");
+    expect(hfDownloadedId("a/b", "ggml-Foo-Q5_0.bin", "stt", new Set(["Foo-Q5_0"]), new Set())).toBe("Foo-Q5_0");
+  });
+  // Blast radius: "ggml-small.bin" in any fine-tune repo matched the
+  // built-in Whisper Small, so Remove on that repo deleted the catalog model.
+  it("never takes a built-in catalog model for an old download", () => {
+    expect(hfDownloadedId("someone/whisper-bangla", "ggml-small.bin", "stt", new Set(["small"]), new Set(["small"])))
+      .toBe("hf--someone--whisper-bangla--small");
   });
   it("uses the new id otherwise", () => {
-    expect(hfDownloadedId("a/b", "Foo-Q4.gguf", "llm", new Set())).toBe("hf--a--b--foo-q4");
-    expect(hfDownloadedId("a/b", "Foo-Q4.gguf", "llm", new Set(["hf--a--b--foo-q4", "foo-q4"]))).toBe("hf--a--b--foo-q4");
+    expect(hfDownloadedId("a/b", "Foo-Q4.gguf", "llm", new Set(), new Set())).toBe("hf--a--b--foo-q4");
+    expect(hfDownloadedId("a/b", "Foo-Q4.gguf", "llm", new Set(["hf--a--b--foo-q4", "foo-q4"]), new Set())).toBe("hf--a--b--foo-q4");
   });
 });
