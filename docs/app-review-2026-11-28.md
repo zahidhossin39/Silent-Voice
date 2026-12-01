@@ -76,7 +76,7 @@ Labels: ✅ = checked in code by Claude. 🔁 = Gemini found it too. 📜 = the 
   - "underscore the importance", "at sign language" (`:549-582`)
   - "bite the bullet" → a list break (`:773`)
   - "i.e." → "I.e. This" (`:929-949`)
-- [ ] **25. Snippet replacement eats the following "?" or ","**
+- [x] **25. Snippet replacement eats the following "?" or ","**
   `system/hotkey.rs:166-175`.
 - [ ] **26. A GECToR insertion deletes the punctuation before it** ✅ 🔁
   `proofread.rs:306-310`. Example: "home. Was" → "homeI Was".

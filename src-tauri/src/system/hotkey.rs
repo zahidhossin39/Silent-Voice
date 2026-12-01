@@ -163,15 +163,13 @@ fn replace_case_insensitive(haystack: &str, needle: &str, replacement: &str) -> 
         result.push_str(&haystack[last..idx]);
         result.push_str(replacement);
         let mut after = idx + needle.len();
-        // Whisper attaches sentence punctuation to a spoken trigger ("my
-        // email" → "My email."). Swallow any punctuation directly following the
-        // trigger so the replacement pastes exactly its value — nothing after.
-        while let Some(c) = haystack[after..].chars().next() {
-            if matches!(c, '.' | ',' | '!' | '?' | ';' | ':') {
-                after += c.len_utf8();
-            } else {
-                break;
-            }
+        // Whisper closes a lone trigger with punctuation ("my email" → "My
+        // email."): drop it only when it ends the whole text, so the value pastes
+        // alone. A "?" and anything mid-sentence ("my email, then…") stay.
+        let tail = &haystack[after..];
+        let closing = tail.trim_start_matches(['.', ',', ';', ':']);
+        if closing.len() < tail.len() && closing.trim().is_empty() {
+            after = haystack.len() - closing.len();
         }
         last = after;
         search_from = last;
@@ -216,6 +214,14 @@ mod replacement_tests {
             apply_replacements("send my email to John", &pairs()),
             "send a@b.com to John"
         );
+    }
+
+    // Review #25: only the full stop/comma closing the whole dictation goes.
+    #[test]
+    fn keeps_a_question_mark_or_mid_sentence_punctuation() {
+        assert_eq!(apply_replacements("What is my email?", &pairs()), "What is a@b.com?");
+        assert_eq!(apply_replacements("send it to my email, then call me", &pairs()), "send it to a@b.com, then call me");
+        assert_eq!(apply_replacements("That is my email. Thanks", &pairs()), "That is a@b.com. Thanks");
     }
 
     #[test]
