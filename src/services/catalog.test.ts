@@ -105,3 +105,18 @@ describe("localLanguages", () => {
     }
   });
 });
+
+// Review #54: voices downloaded from the Hugging Face store were missing from Settings.
+import { downloadedVoices, piperVoiceLabel, TTS_MODELS } from "./catalog";
+describe("downloadedVoices", () => {
+  it("lists a store voice that is not in the catalog, with a readable name", () => {
+    const catalogId = TTS_MODELS[0].id;
+    const list = downloadedVoices(new Set([catalogId, "xx_XX-testvoice-medium"]));
+    expect(list.map((v) => v.id)).toEqual([catalogId, "xx_XX-testvoice-medium"]);
+    expect(list[1].label).toBe("Testvoice (xx_XX, medium)");
+  });
+  it("names Piper ids and leaves other ids alone", () => {
+    expect(piperVoiceLabel("en_GB-southern_english_female-low")).toBe("Southern English Female (en_GB, low)");
+    expect(piperVoiceLabel("vits-custom")).toBe("vits-custom");
+  });
+});

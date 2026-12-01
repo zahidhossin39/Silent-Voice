@@ -8,7 +8,7 @@ import { KeyChips } from "../../shared/HotkeyRecorder";
 import Select from "../../shared/Select";
 import { useSettingsStore } from "../../../stores/settingsStore";
 import { useModelStore } from "../../../stores/modelStore";
-import { LANGUAGES, TTS_MODELS, findSttModel, TTS_SAMPLE_TEXT, honorsLanguage } from "../../../services/catalog";
+import { LANGUAGES, TTS_MODELS, downloadedVoices, findSttModel, TTS_SAMPLE_TEXT, honorsLanguage } from "../../../services/catalog";
 import { copyDiagnostics, copyToClipboard, exportLogs, mcpServerPath, openLogsFolder, previewDictationSound, ttsSpeakText } from "../../../services/tauriBridge";
 import { AGENTS, agentSetup, type AgentId } from "../../../services/agentSetup";
 import { checkForUpdatesManual } from "../../../services/updater";
@@ -581,7 +581,7 @@ function CloudSourceSelect({ c }: { c: Ctx }) {
 
 function VoicePicker({ c }: { c: Ctx }) {
   const downloadedTts = useModelStore((s) => s.downloadedTts);
-  const voices = TTS_MODELS.filter((v) => downloadedTts.has(v.id));
+  const voices = downloadedVoices(downloadedTts);
   if (voices.length === 0)
     return (
       <Link to="/models" className="text-[13px] font-medium text-sv-accent hover:underline">

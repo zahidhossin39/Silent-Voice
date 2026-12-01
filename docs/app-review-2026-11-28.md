@@ -138,7 +138,7 @@ Labels: ✅ = checked in code by Claude. 🔁 = Gemini found it too. 📜 = the 
   `lib.rs:1067-1078`, `meeting_job.rs:344-424`.
 - [x] **53. Read-aloud can drop Pause/Stop pressed during synthesis** (Gemini)
   `system/tts.rs:334-363`.
-- [ ] **54. Settings voice list hides voices downloaded from the Hugging Face store** (Gemini)
+- [x] **54. Settings voice list hides voices downloaded from the Hugging Face store** (Gemini)
   `settings/catalog.tsx:601-645`.
 - [ ] **55. Cancelling an update leaves "Updating…" until the download ends** (Gemini)
   `stores/updateStore.ts:43-84`.
