@@ -1538,20 +1538,37 @@ fn crlf_pairs_before(chars: &[char], idx: usize) -> usize {
 /// TextUnit_Character by, most likely first, without repeats: chars with CRLF
 /// as one (WPF/RichEdit), plain chars, graphemes (Chromium: "❤️" is one), and
 /// UTF-16 units with and without CRLF as one (Win32 edits: "😀" is two).
+#[cfg(test)]
 fn offset_candidates(chars: &[char], start: usize, end: usize) -> Vec<(usize, usize)> {
+    let mut out = char_candidates(chars, start, end);
+    out.extend(unit_candidates(chars, start, end, &out));
+    out
+}
+
+/// The char offsets: CRLF as one first, then raw. Cheap, and right for most apps.
+fn char_candidates(chars: &[char], start: usize, end: usize) -> Vec<(usize, usize)> {
+    let (cs, ce) = (crlf_pairs_before(chars, start), crlf_pairs_before(chars, end));
+    let mut out = vec![(start - cs, end - ce)];
+    if cs != 0 || ce != 0 {
+        out.push((start, end));
+    }
+    out
+}
+
+/// Grapheme and UTF-16 offsets not already in `tried`. Costs a pass over the
+/// text, so `range_for` only asks once the char offsets failed.
+fn unit_candidates(chars: &[char], start: usize, end: usize, tried: &[(usize, usize)]) -> Vec<(usize, usize)> {
     use unicode_segmentation::UnicodeSegmentation;
     let graphemes = |i: usize| chars[..i].iter().collect::<String>().graphemes(true).count();
     let utf16 = |i: usize| chars[..i].iter().map(|c| c.len_utf16()).sum::<usize>();
     let (cs, ce) = (crlf_pairs_before(chars, start), crlf_pairs_before(chars, end));
-    let mut out = Vec::new();
+    let mut out: Vec<(usize, usize)> = Vec::new();
     for c in [
-        (start - cs, end - ce),
-        (start, end),
         (graphemes(start), graphemes(end)),
         (utf16(start) - cs, utf16(end) - ce),
         (utf16(start), utf16(end)),
     ] {
-        if !out.contains(&c) {
+        if !tried.contains(&c) && !out.contains(&c) {
             out.push(c);
         }
     }
@@ -1559,8 +1576,9 @@ fn offset_candidates(chars: &[char], start: usize, end: usize) -> Vec<(usize, us
 }
 
 /// Build a UIA range for chars `start..end`, verified by reading the range's
-/// text back and comparing to what we flagged. Tries each counting unit in
-/// `offset_candidates`; the read-back keeps a wrong guess from being used.
+/// text back and comparing to what we flagged. Tries the char offsets first,
+/// then (only if those fail) grapheme and UTF-16 offsets; the read-back keeps
+/// a wrong guess from being used.
 fn range_for(
     doc: &IUIAutomationTextRange,
     chars: &[char],
@@ -1568,37 +1586,16 @@ fn range_for(
     end: usize,
 ) -> Option<IUIAutomationTextRange> {
     let expected: String = chars.get(start..end)?.iter().collect();
-    unsafe {
-        for (s, e) in offset_candidates(chars, start, end) {
-            let Ok(r) = doc.Clone() else { continue };
-            if r.MoveEndpointByRange(
-                TextPatternRangeEndpoint_End,
-                doc,
-                TextPatternRangeEndpoint_Start,
-            )
-            .is_err()
-            {
-                continue;
-            }
-            if r.MoveEndpointByUnit(TextPatternRangeEndpoint_Start, TextUnit_Character, s as i32)
-                .is_err()
-                || r.MoveEndpointByUnit(
-                    TextPatternRangeEndpoint_End,
-                    TextUnit_Character,
-                    (e - s) as i32,
-                )
-                .is_err()
-            {
-                continue;
-            }
-            if let Ok(got) = r.GetText(256) {
-                if got.to_string() == expected {
-                    return Some(r);
-                }
-            }
-        }
-    }
-    None
+    let try_at = |(s, e): (usize, usize)| unsafe {
+        let r = doc.Clone().ok()?;
+        r.MoveEndpointByRange(TextPatternRangeEndpoint_End, doc, TextPatternRangeEndpoint_Start).ok()?;
+        r.MoveEndpointByUnit(TextPatternRangeEndpoint_Start, TextUnit_Character, s as i32).ok()?;
+        r.MoveEndpointByUnit(TextPatternRangeEndpoint_End, TextUnit_Character, (e - s) as i32).ok()?;
+        (r.GetText(256).ok()?.to_string() == expected).then_some(r)
+    };
+    let tried = char_candidates(chars, start, end);
+    tried.iter().copied().find_map(&try_at)
+        .or_else(|| unit_candidates(chars, start, end, &tried).into_iter().find_map(&try_at))
 }
 
 /// Map one issue's char range to its visible screen rectangles, plus the
@@ -2078,6 +2075,26 @@ mod offset_unit_tests {
     fn plain_text_tries_only_the_char_offset() {
         let (chars, s, e) = span("see you tomorow", "tomorow");
         assert_eq!(offset_candidates(&chars, s, e), vec![(s, e)]);
+    }
+
+    // Safety of #30: whatever resolved before still resolves to the same range,
+    // because the old candidates (CRLF-collapsed, then raw) stay first, in order.
+    #[test]
+    fn the_old_candidates_always_come_first() {
+        let pieces = ["a", "b", " ", ".", "\r\n", "\n", "é", "e\u{301}", "😀", "❤️", "ক্ষ", "👍🏽"];
+        let mut seed = 0x2545_f491_u64;
+        let mut rnd = |n: usize| { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; (seed % n as u64) as usize };
+        for _ in 0..20_000 {
+            let text: String = (0..rnd(14) + 1).map(|_| pieces[rnd(pieces.len())]).collect();
+            let chars: Vec<char> = text.chars().collect();
+            let s = rnd(chars.len() + 1);
+            let e = s + rnd(chars.len() - s + 1);
+            let (cs, ce) = (super::crlf_pairs_before(&chars, s), super::crlf_pairs_before(&chars, e));
+            let mut old = vec![(s - cs, e - ce)];
+            if cs != 0 || ce != 0 { old.push((s, e)); }
+            let new = offset_candidates(&chars, s, e);
+            assert_eq!(&new[..old.len()], &old[..], "text {text:?} span {s}..{e}");
+        }
     }
 
     #[test]
