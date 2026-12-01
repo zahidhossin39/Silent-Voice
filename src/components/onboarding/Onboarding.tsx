@@ -57,6 +57,7 @@ export default function Onboarding() {
   const setSettings = useSettingsStore((s) => s.setSettings);
   const settings = useSettingsStore((s) => s.settings);
   const download = useModelStore((s) => s.download);
+  const refreshModels = useModelStore((s) => s.refresh);
   const downloaded = useModelStore((s) => s.downloaded);
   const progress = useModelStore((s) => s.progress);
 
@@ -72,6 +73,11 @@ export default function Onboarding() {
   const recommendedId = useMemo(() => recommendId(hardware), [hardware]);
   const [choice, setChoice] = useState<string | null>(null);
   const selectedId = choice ?? recommendedId;
+
+  // A model already on disk (a reinstall) shows as ready, not "Download".
+  useEffect(() => {
+    void refreshModels();
+  }, [refreshModels]);
 
   const [reco, setReco] = useState<DeviceRecommendation | null>(null);
   useEffect(() => {
@@ -151,6 +157,7 @@ export default function Onboarding() {
 
   const selDl = progress[selectedId];
   const selDownloading = selDl?.status === "downloading";
+  const selFailed = selDl?.status === "error";
   const selDownloaded = downloaded.has(selectedId);
   const selfTestReady =
     !!settings.active_stt_model && downloaded.has(settings.active_stt_model);
@@ -196,7 +203,23 @@ export default function Onboarding() {
         </div>
 
         <div className="mt-6 border-t border-sv-border pt-5">
-          {selDownloading || selDownloaded ? (
+          {selFailed && !selDownloaded ? (
+            <div>
+              <div className="text-[10px] font-semibold uppercase tracking-wide text-sv-bad">
+                Download failed
+              </div>
+              <div className="mt-1 text-[12.5px]">
+                {STT_MODELS.find((m) => m.id === selectedId)?.label}
+              </div>
+              <div className="mt-1 break-words text-[11px] text-sv-muted">{selDl?.error}</div>
+              <button
+                onClick={() => download(selectedId)}
+                className="mt-2 rounded-md border border-sv-border px-2.5 py-1 text-[11px] hover:border-sv-muted/40"
+              >
+                Retry
+              </button>
+            </div>
+          ) : selDownloading || selDownloaded ? (
             <div>
               <div className="text-[10px] font-semibold uppercase tracking-wide text-sv-muted">
                 {selDownloaded ? "Ready" : "Downloading"}
@@ -271,10 +294,7 @@ export default function Onboarding() {
                     return (
                       <button
                         key={c.id}
-                        onClick={() => {
-                          setChoice(c.id);
-                          applySelection(c.id);
-                        }}
+                        onClick={() => setChoice(c.id)}
                         className={`flex w-full items-center gap-3 rounded-xl border px-3.5 py-2.5 text-left transition ${
                           isSel
                             ? "border-sv-accent bg-sv-accent/5 ring-1 ring-sv-accent/40"
@@ -315,13 +335,17 @@ export default function Onboarding() {
               <div className="mt-5">
                 <button
                   onClick={() => {
+                    // Pin the choice: the recommendation must not change
+                    // under a download that already started.
+                    setChoice(selectedId);
                     applySelection(selectedId);
                     if (!selDownloaded && !selDownloading) {
                       download(selectedId);
                     }
                     setStep(1);
                   }}
-                  className="w-full rounded-lg bg-sv-accent px-4 py-2.5 text-sm font-medium text-sv-on-accent hover:bg-sv-accent-hover"
+                  disabled={loading}
+                  className="w-full rounded-lg bg-sv-accent px-4 py-2.5 text-sm font-medium text-sv-on-accent hover:bg-sv-accent-hover disabled:opacity-50"
                 >
                   {selDownloaded ? "Continue" : "Download and continue"}
                 </button>
@@ -417,7 +441,18 @@ export default function Onboarding() {
                 a sentence, then stop — your words appear right here (nothing is
                 pasted).
               </p>
-              {!selfTestReady ? (
+              {!selfTestReady && selFailed ? (
+                <div className="mt-4 rounded-xl border border-sv-bad/40 bg-sv-surface-2 p-4 text-sm">
+                  <div className="text-sv-bad">The model download failed.</div>
+                  <div className="mt-1 break-words text-xs text-sv-muted">{selDl?.error}</div>
+                  <button
+                    onClick={() => download(selectedId)}
+                    className="mt-3 rounded-lg border border-sv-border px-3 py-1.5 text-xs hover:border-sv-muted/40"
+                  >
+                    Retry download
+                  </button>
+                </div>
+              ) : !selfTestReady ? (
                 <div className="mt-4 rounded-xl border border-sv-border bg-sv-surface-2 p-4 text-sm text-sv-muted">
                   Your model is still downloading — watch the rail on the left.
                   You can skip this and try it anytime later.
@@ -480,9 +515,10 @@ export default function Onboarding() {
               <h2 className="text-lg font-semibold">You're all set</h2>
               <p className="mt-2 text-sm text-sv-muted">
                 Hold <kbd className="rounded bg-sv-surface-2 px-1.5 py-0.5 text-sv-text">{settings.hotkey}</kbd>{" "}
-                anywhere on your PC to dictate. If your model is still
-                downloading, dictation will work as soon as it finishes — you
-                can watch progress in Model Store.
+                anywhere on your PC to dictate.{" "}
+                {selFailed && !selDownloaded
+                  ? "Your model didn't download, so retry it in Model Store first."
+                  : "If your model is still downloading, dictation will work as soon as it finishes — you can watch progress in Model Store."}
               </p>
               <button
                 onClick={finish}

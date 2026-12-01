@@ -91,7 +91,7 @@ Labels: ✅ = checked in code by Claude. 🔁 = Gemini found it too. 📜 = the 
 - [x] **31. Fix all capitalizes mid-sentence words at the top of a scrolled field**
   `inline_check.rs:1015-1019, 1385-1411`.
 - [x] **32. A CoEdIT reload blocks underlines for about 9 s; Alt+Shift+G and the mouse hook stay on when proofreading is off** ✅
-- [ ] **33. Onboarding problems:** 🔁
+- [x] **33. Onboarding problems:** 🔁
   - download progress stays at 0% (`Onboarding.tsx:142-150`)
   - a failed download is never shown (`:143-144`)
   - a hotkey conflict is never shown (`:62, 378-385`)

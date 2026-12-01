@@ -14,7 +14,8 @@ import SquiggleOverlay from "./components/overlay/SquiggleOverlay";
 import SquigglePopup from "./components/overlay/SquigglePopup";
 import NoticeCard from "./components/overlay/NoticeCard";
 import Onboarding from "./components/onboarding/Onboarding";
-import { useModelStore } from "./stores/modelStore";
+import { applyDownloadProgress, useModelStore } from "./stores/modelStore";
+import type { DownloadProgress } from "./types";
 import { useSettingsStore } from "./stores/settingsStore";
 import { useHistoryStore } from "./stores/historyStore";
 import { useStatsStore } from "./stores/statsStore";
@@ -107,9 +108,23 @@ export default function App() {
       <div className="flex-1 overflow-hidden relative">
         {!hydrated ? null : !onboarded ? <Onboarding /> : <Dashboard />}
       </div>
+      <DownloadEvents />
       <Announcer />
     </div>
   );
+}
+
+// Download progress for every model bar. Lives above Onboarding and the
+// Dashboard: onboarding downloads the first model, and with the listener only
+// in the Dashboard its rail sat at 0% for the whole download (review #33).
+function DownloadEvents() {
+  useEffect(() => {
+    const un = listenEvent<DownloadProgress>("download://progress", applyDownloadProgress);
+    return () => {
+      un.then((f) => f());
+    };
+  }, []);
+  return null;
 }
 
 // Single polite live region for the whole app. Visually hidden; screen readers
