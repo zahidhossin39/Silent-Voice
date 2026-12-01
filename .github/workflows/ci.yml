@@ -6,6 +6,9 @@ name: CI
 
 on:
   push:
+    # Every branch; a branch filter also keeps release tags (v*) out, which
+    # release.yml builds on its own.
+    branches: ["**"]
   pull_request:
   workflow_dispatch:
 
