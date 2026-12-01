@@ -189,6 +189,15 @@ Cargo version: 1.96.0 MSVC. VS 2022 Build Tools with C++ workload already instal
 | 6 | Cloud API integration (OpenAI, OpenRouter, etc.) | ✅ Complete (generic OpenAI client) |
 | 7 | Polish + Windows installer + onboarding + auto-updater | ✅ Complete (v0.1.4). Done: onboarding wizard, app icon, error logging, NSIS installer, resource bundling fix, auto-updater. |
 
+### Release history (moved from CLAUDE.md)
+
+- **v0.3.0:** Notetaker "Record only" toggle + local MCP server so an AI agent transcribes meetings; window sized to the screen; Notetaker/Home/Model Store redesign for small screens with info icons; accuracy shown as accuracy.
+- **v0.2.0:** Transcribe a file; Notetaker meeting recorder with You/Others, echo gate + per-piece echo removal, CAM++ speaker counting, summaries; records Others on Mac and Linux; Linux bundled files load from `usr/lib/Silent Voice`; Mac/Linux unit tests in CI; models dropped from the store stay listed if downloaded.
+- **v0.1.14:** background transcription on by default with a 7 MB punctuation-repair model, paste verification, learn-from-edits underlines, on-screen problem card, start/stop sounds, Esc cancel, Alt+Shift+Z paste-last.
+- **v0.1.13:** Settings > System > Logs (save/copy/open); one log line per paste.
+- **v0.1.12:** macOS signed with the project's self-signed cert (Accessibility survives updates; `scripts/macos-signing.sh`), Cmd+V/Cmd+C sent on the main thread (fixed the post-dictation crash), AppImage keeps libwayland as a host fallback.
+- **Earlier:** Home's 12-week dictation strip (heatmap, days active, busiest day, words per dictation); onboarding rebuilt as a left-rail flow that downloads the model in the background; spoken fillers ("um", "uh") stripped from every transcript so Parakeet matches Whisper; Model Store overhaul (live HF trending feed, per-row device-fit dots, quant row picker), GECToR grammar pass, HF model browser.
+
 ---
 
 ## 6. The Pipeline (How Dictation Works End-to-End)
