@@ -123,7 +123,7 @@ Labels: ✅ = checked in code by Claude. 🔁 = Gemini found it too. 📜 = the 
   `atspi.rs:331-340, 599-607`.
 - [x] **46. Mac: clicking the suggestion popup can't apply a fix** ❓
   `inline_unix.rs:186-193`.
-- [ ] **47. Mac: whole field text read with no size cap** ❓
+- [x] **47. Mac: whole field text read with no size cap** ❓
   `ax.rs:274`.
 - [x] **48. A personal-looking email address in a code comment** ✅
   `src/types/index.ts:165`.

@@ -191,9 +191,32 @@ pub fn is_ignored_app(name: &str) -> bool {
     decide(rules(), name)
 }
 
+/// Most text the checker reads from one field: Windows (GetText) and Linux
+/// (atspi MAX_TEXT) stop here too. The text is linted on every change, so a
+/// whole long document would keep a core busy and the underlines far behind.
+pub const MAX_FIELD_CHARS: usize = 6000;
+
+/// The first MAX_FIELD_CHARS chars. Offsets into the result are offsets into
+/// the field, so fixes still land in the right place.
+pub fn cap_field_text(text: String) -> String {
+    match text.char_indices().nth(MAX_FIELD_CHARS) {
+        Some((cut, _)) => text[..cut].to_string(),
+        None => text,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Review #47: macOS read a whole document with no cap.
+    #[test]
+    fn field_text_is_capped_on_a_char_boundary() {
+        let long = "é".repeat(MAX_FIELD_CHARS + 10);
+        let capped = cap_field_text(long);
+        assert_eq!(capped.chars().count(), MAX_FIELD_CHARS);
+        assert_eq!(cap_field_text("short".into()), "short");
+    }
 
     fn strip(start: usize, category: Category, suggestions: &[&str]) -> SquiggleInfo {
         SquiggleInfo {

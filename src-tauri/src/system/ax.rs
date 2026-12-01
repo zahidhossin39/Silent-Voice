@@ -279,8 +279,9 @@ pub fn focused_field() -> Result<Field, &'static str> {
             }
         }
 
+        // Capped like Windows and Linux (review #47).
         let text = match copy_string_attr(el, "AXValue") {
-            Some(t) => t,
+            Some(t) => crate::system::inline_types::cap_field_text(t),
             None => fail!("no value"),
         };
         if text.trim().is_empty() {
