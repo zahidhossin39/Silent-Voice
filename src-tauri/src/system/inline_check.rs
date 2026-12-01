@@ -1534,9 +1534,33 @@ fn crlf_pairs_before(chars: &[char], idx: usize) -> usize {
     n
 }
 
+/// The offsets of chars `start..end` in each unit a UIA provider may move
+/// TextUnit_Character by, most likely first, without repeats: chars with CRLF
+/// as one (WPF/RichEdit), plain chars, graphemes (Chromium: "❤️" is one), and
+/// UTF-16 units with and without CRLF as one (Win32 edits: "😀" is two).
+fn offset_candidates(chars: &[char], start: usize, end: usize) -> Vec<(usize, usize)> {
+    use unicode_segmentation::UnicodeSegmentation;
+    let graphemes = |i: usize| chars[..i].iter().collect::<String>().graphemes(true).count();
+    let utf16 = |i: usize| chars[..i].iter().map(|c| c.len_utf16()).sum::<usize>();
+    let (cs, ce) = (crlf_pairs_before(chars, start), crlf_pairs_before(chars, end));
+    let mut out = Vec::new();
+    for c in [
+        (start - cs, end - ce),
+        (start, end),
+        (graphemes(start), graphemes(end)),
+        (utf16(start) - cs, utf16(end) - ce),
+        (utf16(start), utf16(end)),
+    ] {
+        if !out.contains(&c) {
+            out.push(c);
+        }
+    }
+    out
+}
+
 /// Build a UIA range for chars `start..end`, verified by reading the range's
-/// text back and comparing to what we flagged. Tries the CRLF-collapsed
-/// offset first (WPF/RichEdit behavior), then the raw char offset.
+/// text back and comparing to what we flagged. Tries each counting unit in
+/// `offset_candidates`; the read-back keeps a wrong guess from being used.
 fn range_for(
     doc: &IUIAutomationTextRange,
     chars: &[char],
@@ -1544,14 +1568,8 @@ fn range_for(
     end: usize,
 ) -> Option<IUIAutomationTextRange> {
     let expected: String = chars.get(start..end)?.iter().collect();
-    let d_start = crlf_pairs_before(chars, start);
-    let d_end = crlf_pairs_before(chars, end);
-    let mut candidates = vec![(start - d_start, end - d_end)];
-    if d_start != 0 || d_end != 0 {
-        candidates.push((start, end));
-    }
     unsafe {
-        for (s, e) in candidates {
+        for (s, e) in offset_candidates(chars, start, end) {
             let Ok(r) = doc.Clone() else { continue };
             if r.MoveEndpointByRange(
                 TextPatternRangeEndpoint_End,
@@ -2028,6 +2046,46 @@ mod verify_tests {
         assert_eq!((a, after_a.as_str(), b, end.as_str()), (Ok(()), "okay", Ok(()), "OK"));
     }
 
+}
+
+// Review #30: apps count text in different units; each unit's offset of a
+// word after an emoji must be among the candidates range_for tries.
+#[cfg(test)]
+mod offset_unit_tests {
+    use super::offset_candidates;
+
+    fn span(text: &str, word: &str) -> (Vec<char>, usize, usize) {
+        let chars: Vec<char> = text.chars().collect();
+        let start = text[..text.find(word).unwrap()].chars().count();
+        (chars, start, start + word.chars().count())
+    }
+
+    #[test]
+    fn chromium_counts_an_emoji_as_one_unit() {
+        // "❤️" is 2 chars (heart + variation selector) but 1 grapheme.
+        let (chars, s, e) = span("Thanks ❤️ see you tomorow", "tomorow");
+        assert!(offset_candidates(&chars, s, e).contains(&(s - 1, e - 1)));
+    }
+
+    #[test]
+    fn windows_text_boxes_count_utf16_units() {
+        // "😀" is 1 char but 2 UTF-16 units.
+        let (chars, s, e) = span("Nice 😀 see you tomorow", "tomorow");
+        assert!(offset_candidates(&chars, s, e).contains(&(s + 1, e + 1)));
+    }
+
+    #[test]
+    fn plain_text_tries_only_the_char_offset() {
+        let (chars, s, e) = span("see you tomorow", "tomorow");
+        assert_eq!(offset_candidates(&chars, s, e), vec![(s, e)]);
+    }
+
+    #[test]
+    fn crlf_collapsed_comes_first() {
+        let (chars, s, e) = span("line one\r\nsee tomorow", "tomorow");
+        assert_eq!(offset_candidates(&chars, s, e)[0], (s - 1, e - 1));
+        assert!(offset_candidates(&chars, s, e).contains(&(s, e)));
+    }
 }
 
 #[cfg(test)]

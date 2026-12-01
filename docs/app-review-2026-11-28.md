@@ -86,7 +86,7 @@ Labels: ✅ = checked in code by Claude. 🔁 = Gemini found it too. 📜 = the 
   `gector.rs:165-169`.
 - [x] **29. The GECToR cache empties itself every 256 sentences, then re-checks everything**
   `gector.rs:621-627`.
-- [ ] **30. Underlines in the wrong spot after emoji**
+- [x] **30. Underlines in the wrong spot after emoji**
   `inline_check.rs:1054, 1458-1463`. Offsets are counted in Unicode characters, but apps count differently.
 - [x] **31. Fix all capitalizes mid-sentence words at the top of a scrolled field**
   `inline_check.rs:1015-1019, 1385-1411`.
