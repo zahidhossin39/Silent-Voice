@@ -149,6 +149,13 @@ pub struct ProofIssue {
 /// Check `text`, treating each word of `vocabulary` (comma/newline separated)
 /// as correctly spelled. `disabled_rules` holds Harper rule ids the user
 /// turned off in Settings (unknown ids are ignored by Harper).
+/// Drop a "capitalize" fix on the first word. For checked text that starts
+/// mid-sentence (the top line of a scrolled field), not a real sentence start.
+pub fn drop_opening_capital(issues: &mut Vec<ProofIssue>, text: &str) {
+    let first_end = text.chars().position(|c| c.is_whitespace()).unwrap_or(text.chars().count());
+    issues.retain(|i| !(i.kind == "Capitalization" && i.start < first_end));
+}
+
 /// An insertion at `at` shown as a fix on the word starting at `from`: keep
 /// everything in between ("home. " + "I " → "home. I "), not just the word.
 fn widened_insertion(chars: &[char], from: usize, at: usize, insert: &str) -> String {
@@ -372,6 +379,18 @@ pub fn check_timed(
 
 #[cfg(test)]
 mod tests {
+    // Review #31: a scrolled field's visible text starts mid-sentence; its first
+    // word must not get a "capitalize" fix.
+    #[test]
+    fn a_mid_sentence_start_gets_no_capital_fix() {
+        let text = "onto the next page and then we stop.";
+        let mut issues = super::check(text, "", &["Gector".to_string()], "balanced");
+        assert!(issues.iter().any(|i| i.start == 0 && i.kind == "Capitalization"),
+            "expected Harper to flag the opening word: {:?}", issues.iter().map(|i| (i.start, &i.kind)).collect::<Vec<_>>());
+        super::drop_opening_capital(&mut issues, text);
+        assert!(!issues.iter().any(|i| i.start == 0 && i.kind == "Capitalization"));
+    }
+
     // Review #26: "home. Was" used to become "homeI Was".
     #[test]
     fn an_insertion_after_punctuation_keeps_the_punctuation() {

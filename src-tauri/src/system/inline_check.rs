@@ -395,6 +395,9 @@ fn watcher(app: AppHandle) {
 
         let mut dismissed_words = HashSet::<String>::new();
         let mut last_text = String::new();
+        // The checked text starts below the top of the field (scrolled): its
+        // first word is mid-sentence, not a sentence start.
+        let mut mid_start = false;
         let mut last_chars: Vec<char> = Vec::new();
         let mut last_rules: Vec<String> = Vec::new();
         let mut last_sensitivity = String::new();
@@ -486,6 +489,9 @@ fn watcher(app: AppHandle) {
             for r in lint_results {
                 if lint.is_current(r.gen) && r.text == last_text {
                     issues = r.issues;
+                    if mid_start {
+                        proofread::drop_opening_capital(&mut issues, &r.text);
+                    }
                     issues.extend(learned_issues(&r.text));
                     stable_polls = 0;
                     let line = match r.rewrite_ms {
@@ -745,6 +751,7 @@ fn watcher(app: AppHandle) {
                     &ignore_apps,
                     &dismissed_words,
                     &mut last_text,
+                    &mut mid_start,
                     &mut last_chars,
                     &mut issues,
                     &overlay_tx,
@@ -976,6 +983,7 @@ fn poll_once(
     ignore_apps: &[String],
     dismissed_words: &HashSet<String>,
     last_text: &mut String,
+    mid_start: &mut bool,
     last_chars: &mut Vec<char>,
     issues: &mut Vec<proofread::ProofIssue>,
     overlay_tx: &std::sync::mpsc::Sender<Vec<SquiggleInfo>>,
@@ -1113,6 +1121,7 @@ fn poll_once(
             *last_chars = new_chars;
             let rewrites = rewrites && crate::models::registry::coedit_installed();
             lint.submit(text.clone(), vocabulary, disabled_rules, gector_sensitivity, rewrites);
+            *mid_start = starts_mid_text(&pattern, &doc);
             *last_text = text;
         }
         let rects_start = Instant::now();
@@ -1500,6 +1509,12 @@ unsafe fn checkable_range(pattern: &IUIAutomationTextPattern) -> Option<IUIAutom
         }
     }
     pattern.DocumentRange().ok()
+}
+
+/// True when `range` starts after the start of the whole document.
+unsafe fn starts_mid_text(pattern: &IUIAutomationTextPattern, range: &IUIAutomationTextRange) -> bool {
+    let Ok(doc) = pattern.DocumentRange() else { return false };
+    range.CompareEndpoints(TextPatternRangeEndpoint_Start, &doc, TextPatternRangeEndpoint_Start).map_or(false, |d| d > 0)
 }
 
 /// How many complete "\r\n" pairs sit fully before char index `idx`.
