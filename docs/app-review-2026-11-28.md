@@ -78,13 +78,13 @@ Labels: ✅ = checked in code by Claude. 🔁 = Gemini found it too. 📜 = the 
   - "i.e." → "I.e. This" (`:929-949`)
 - [x] **25. Snippet replacement eats the following "?" or ","**
   `system/hotkey.rs:166-175`.
-- [ ] **26. A GECToR insertion deletes the punctuation before it** ✅ 🔁
+- [x] **26. A GECToR insertion deletes the punctuation before it** ✅ 🔁
   `proofread.rs:306-310`. Example: "home. Was" → "homeI Was".
 - [ ] **27. CoEdIT silently drops characters its vocabulary doesn't know**
   `coedit.rs:176, 299`.
-- [ ] **28. Changing GECToR sensitivity keeps the old underlines** ✅ 🔁
+- [x] **28. Changing GECToR sensitivity keeps the old underlines** ✅ 🔁
   `gector.rs:165-169`.
-- [ ] **29. The GECToR cache empties itself every 256 sentences, then re-checks everything**
+- [x] **29. The GECToR cache empties itself every 256 sentences, then re-checks everything**
   `gector.rs:621-627`.
 - [ ] **30. Underlines in the wrong spot after emoji**
   `inline_check.rs:1054, 1458-1463`. Offsets are counted in Unicode characters, but apps count differently.

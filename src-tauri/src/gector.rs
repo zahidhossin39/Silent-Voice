@@ -162,10 +162,34 @@ fn append_message(t: &str) -> String {
     }
 }
 
-static CACHE: OnceLock<std::sync::Mutex<HashMap<String, Vec<GectorEdit>>>> = OnceLock::new();
+/// Checked sentences, keyed by sensitivity too (a new setting must re-check),
+/// dropping the oldest when full instead of wiping everything at once.
+struct EditCache {
+    map: HashMap<(String, String), Vec<GectorEdit>>,
+    order: std::collections::VecDeque<(String, String)>,
+}
 
-fn get_cache() -> &'static std::sync::Mutex<HashMap<String, Vec<GectorEdit>>> {
-    CACHE.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+const CACHE_CAP: usize = 256;
+
+impl EditCache {
+    fn get(&self, sensitivity: &str, sentence: &str) -> Option<&Vec<GectorEdit>> {
+        self.map.get(&(sensitivity.to_string(), sentence.to_string()))
+    }
+    fn insert(&mut self, sensitivity: &str, sentence: String, edits: Vec<GectorEdit>) {
+        let key = (sensitivity.to_string(), sentence);
+        if self.map.insert(key.clone(), edits).is_none() {
+            self.order.push_back(key);
+            while self.order.len() > CACHE_CAP {
+                if let Some(old) = self.order.pop_front() { self.map.remove(&old); }
+            }
+        }
+    }
+}
+
+static CACHE: OnceLock<std::sync::Mutex<EditCache>> = OnceLock::new();
+
+fn get_cache() -> &'static std::sync::Mutex<EditCache> {
+    CACHE.get_or_init(|| std::sync::Mutex::new(EditCache { map: HashMap::new(), order: Default::default() }))
 }
 
 /// The tokenizers crate reports BYTE offsets into the encoded string, while
@@ -266,7 +290,7 @@ pub fn check_cancellable(text: &str, sensitivity: &str, cancel: &dyn Fn() -> boo
 
         {
             let cache = get_cache().lock().unwrap();
-            if let Some(cached_edits) = cache.get(&sentence_text) {
+            if let Some(cached_edits) = cache.get(sensitivity, &sentence_text) {
                 for mut edit in cached_edits.clone() {
                     edit.start += s_start;
                     edit.end += s_start;
@@ -421,7 +445,7 @@ pub fn check_cancellable(text: &str, sensitivity: &str, cancel: &dyn Fn() -> boo
                     }
                 }
                 if max_incorrect < gate_thresh {
-                    get_cache().lock().map(|mut c| c.insert(sentence_text.clone(), Vec::new())).ok();
+                    get_cache().lock().map(|mut c| c.insert(sensitivity, sentence_text.clone(), Vec::new())).ok();
                     continue;
                 }
             }
@@ -619,11 +643,7 @@ pub fn check_cancellable(text: &str, sensitivity: &str, cancel: &dyn Fn() -> boo
         }
 
         {
-            let mut cache = get_cache().lock().unwrap();
-            if cache.len() >= 256 {
-                cache.clear();
-            }
-            cache.insert(sentence_text, sentence_edits.clone());
+            get_cache().lock().unwrap().insert(sensitivity, sentence_text, sentence_edits.clone());
         }
 
         for mut edit in sentence_edits {
@@ -688,6 +708,32 @@ mod tests {
             "agreement garbage returned: {:?}",
             edits2.iter().map(|e| (&e.tag, &e.replacement)).collect::<Vec<_>>()
         );
+    }
+
+    fn edit(repl: &str) -> GectorEdit {
+        GectorEdit { start: 0, end: 1, replacement: repl.into(), tag: String::new(), message: String::new() }
+    }
+
+    // Review #28: a sensitivity change must not reuse the old result.
+    #[test]
+    fn a_new_sensitivity_misses_the_cache() {
+        let mut c = EditCache { map: HashMap::new(), order: Default::default() };
+        c.insert("balanced", "I has a cat.".into(), vec![edit("have")]);
+        assert!(c.get("balanced", "I has a cat.").is_some());
+        assert!(c.get("relaxed", "I has a cat.").is_none());
+    }
+
+    // Review #29: a full cache drops only its oldest sentence.
+    #[test]
+    fn a_full_cache_drops_only_the_oldest() {
+        let mut c = EditCache { map: HashMap::new(), order: Default::default() };
+        for n in 0..=CACHE_CAP {
+            c.insert("balanced", format!("sentence {n}."), Vec::new());
+        }
+        assert!(c.get("balanced", "sentence 0.").is_none());
+        assert!(c.get("balanced", "sentence 1.").is_some());
+        assert!(c.get("balanced", &format!("sentence {CACHE_CAP}.")).is_some());
+        assert_eq!(c.map.len(), CACHE_CAP);
     }
 
     #[test]
