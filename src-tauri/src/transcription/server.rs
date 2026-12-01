@@ -11,7 +11,7 @@ pub const WHISPER_PORT: u16 = 8090;
 
 /// whisper-server sits in the bundled-resource root beside the whisper DLLs —
 /// see paths::bundled_dir for where that is on each OS.
-fn server_exe() -> PathBuf {
+pub(crate) fn server_exe() -> PathBuf {
     crate::system::paths::bundled_dir()
         .join(if cfg!(windows) { "whisper-server.exe" } else { "whisper-server" })
 }
@@ -31,6 +31,24 @@ impl WhisperServer {
 
     pub fn mark_ready(&mut self) {
         self.ready = true;
+    }
+
+    /// Err once the process has quit (crashed loading the model, port taken,
+    /// GPU driver fault), so a wait for it can stop now instead of at its timeout.
+    pub fn check_alive(&mut self) -> Result<(), String> {
+        let Some(child) = self.child.as_mut() else {
+            return Err("whisper-server is not running".into());
+        };
+        match child.try_wait() {
+            Ok(None) => Ok(()),
+            Ok(Some(status)) => {
+                self.child = None;
+                self.key = None;
+                self.ready = false;
+                Err(format!("whisper-server quit while loading ({status})"))
+            }
+            Err(e) => Err(e.to_string()),
+        }
     }
 
     pub fn is_running(&mut self, key: &str) -> bool {
@@ -130,14 +148,21 @@ impl WhisperServer {
 
 /// whisper-server binds its socket only AFTER the model has loaded, so any
 /// HTTP response at all (even 404) means it is ready for /inference.
-pub async fn wait_ready(timeout: Duration) -> Result<(), String> {
-    let url = format!("http://127.0.0.1:{WHISPER_PORT}/");
+/// `alive` is asked on every try: a process that already quit can never
+/// answer, and waiting out the timeout cost a 120 s dictation.
+pub async fn wait_ready(timeout: Duration, alive: impl Fn() -> Result<(), String>) -> Result<(), String> {
+    wait_ready_at(WHISPER_PORT, timeout, alive).await
+}
+
+async fn wait_ready_at(port: u16, timeout: Duration, alive: impl Fn() -> Result<(), String>) -> Result<(), String> {
+    let url = format!("http://127.0.0.1:{port}/");
     let client = reqwest::Client::new();
     let start = Instant::now();
     loop {
         if client.get(&url).send().await.is_ok() {
             return Ok(());
         }
+        alive()?;
         if start.elapsed() > timeout {
             return Err("whisper-server did not become ready in time".into());
         }
@@ -170,4 +195,32 @@ pub async fn transcribe(audio_path: &Path) -> Result<String, String> {
     }
     let out: Inference = resp.json().await.map_err(|e| e.to_string())?;
     Ok(out.text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    fn free_port() -> u16 {
+        std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+    }
+
+    // A whisper-server that crashed while loading never answers. The wait
+    // used to run its full 120 s before dictation fell back to the CLI.
+    #[tokio::test]
+    async fn a_server_that_quit_ends_the_wait_at_once() {
+        let quits = if cfg!(windows) {
+            Command::new("cmd").args(["/c", "exit 3"]).spawn()
+        } else {
+            Command::new("sh").args(["-c", "exit 3"]).spawn()
+        };
+        let server = Mutex::new(WhisperServer { child: Some(quits.unwrap()), key: Some("k".into()), ready: false });
+        let start = Instant::now();
+        let res = wait_ready_at(free_port(), Duration::from_secs(120), || server.lock().unwrap().check_alive()).await;
+        let err = res.expect_err("nothing will ever answer");
+        assert!(start.elapsed() < Duration::from_secs(5), "waited {:?}", start.elapsed());
+        assert!(err.contains("quit"), "{err}");
+        assert!(!server.lock().unwrap().is_running("k"), "a quit server is not reused");
+    }
 }

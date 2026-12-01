@@ -27,103 +27,103 @@ pub fn copy_audio_file(path: &std::path::Path) -> Result<(), String> {
 
     let total_size = std::mem::size_of::<DROPFILES>() + (wide_path.len() * 2);
 
-    unsafe {
-        // --- Build CF_HDROP HGLOBAL ---
-        let h_drop = GlobalAlloc(GMEM_MOVEABLE, total_size).map_err(|e| e.to_string())?;
-        let ptr = GlobalLock(h_drop);
+    // Read the file first: a missing or unreadable file fails before any
+    // global memory exists (those early returns used to leak the blocks).
+    let file_len = std::fs::metadata(path).map_err(|e| e.to_string())?.len();
+    let file_bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+
+    /// Global memory blocks this function still owns; Drop frees them, so
+    /// every early return releases what it allocated. A block the clipboard
+    /// accepted is taken out (the clipboard owns it then).
+    struct Blocks(Vec<windows::Win32::Foundation::HGLOBAL>);
+    impl Drop for Blocks {
+        fn drop(&mut self) {
+            for h in self.0.drain(..) {
+                unsafe {
+                    let _ = GlobalFree(h);
+                }
+            }
+        }
+    }
+    /// Allocate `size` bytes, fill them with `fill`, and keep the block in `owned`.
+    unsafe fn block(
+        owned: &mut Blocks,
+        size: usize,
+        fill: impl FnOnce(*mut u8),
+    ) -> Result<windows::Win32::Foundation::HGLOBAL, String> {
+        let h = GlobalAlloc(GMEM_MOVEABLE, size).map_err(|e| e.to_string())?;
+        owned.0.push(h);
+        let ptr = GlobalLock(h);
         if ptr.is_null() {
-            let _ = GlobalFree(h_drop);
             return Err("Failed to lock global memory".into());
         }
-        std::ptr::copy_nonoverlapping(
-            &dropfiles as *const DROPFILES as *const u8,
-            ptr as *mut u8,
-            std::mem::size_of::<DROPFILES>(),
-        );
-        std::ptr::copy_nonoverlapping(
-            wide_path.as_ptr() as *const u8,
-            (ptr as *mut u8).add(std::mem::size_of::<DROPFILES>()),
-            wide_path.len() * 2,
-        );
-        let _ = GlobalUnlock(h_drop);
+        fill(ptr as *mut u8);
+        let _ = GlobalUnlock(h);
+        Ok(h)
+    }
 
-        // --- Build CFSTR_FILEDESCRIPTORW HGLOBAL ---
+    unsafe {
+        let mut owned = Blocks(Vec::new());
+
+        // --- CF_HDROP ---
+        let h_drop = block(&mut owned, total_size, |ptr| {
+            std::ptr::copy_nonoverlapping(
+                &dropfiles as *const DROPFILES as *const u8,
+                ptr,
+                std::mem::size_of::<DROPFILES>(),
+            );
+            std::ptr::copy_nonoverlapping(
+                wide_path.as_ptr() as *const u8,
+                ptr.add(std::mem::size_of::<DROPFILES>()),
+                wide_path.len() * 2,
+            );
+        })?;
+
+        // --- CFSTR_FILEDESCRIPTORW ---
         let file_name = path
             .file_name()
             .unwrap_or(path.as_os_str())
             .encode_wide()
             .collect::<Vec<u16>>();
-        let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
-        let file_len = meta.len();
-
         let mut fd = FILEDESCRIPTORW::default();
         fd.dwFlags = FD_FILESIZE.0 as u32;
         fd.nFileSizeLow = file_len as u32;
         fd.nFileSizeHigh = (file_len >> 32) as u32;
         let name_copy_len = file_name.len().min(259);
         for i in 0..name_copy_len {
-            fd.cFileName[i] = file_name[i];
+            fd.cFileName[i] = file_name[i]; // packed struct: no slice borrows
         }
         // cFileName is already zero-init from Default, so null terminator is in place.
+        let h_fgd = block(&mut owned, std::mem::size_of::<FILEGROUPDESCRIPTORW>(), |ptr| {
+            let fgd = &mut *(ptr as *mut FILEGROUPDESCRIPTORW);
+            fgd.cItems = 1;
+            fgd.fgd[0] = fd;
+        })?;
 
-        let fgd_size = std::mem::size_of::<FILEGROUPDESCRIPTORW>();
-        let h_fgd = GlobalAlloc(GMEM_MOVEABLE, fgd_size).map_err(|e| e.to_string())?;
-        let fgd_ptr = GlobalLock(h_fgd);
-        if fgd_ptr.is_null() {
-            let _ = GlobalFree(h_fgd);
-            let _ = GlobalFree(h_drop);
-            return Err("Failed to lock global memory".into());
-        }
-        let fgd = &mut *(fgd_ptr as *mut FILEGROUPDESCRIPTORW);
-        fgd.cItems = 1;
-        fgd.fgd[0] = fd;
-        let _ = GlobalUnlock(h_fgd);
-
-        // --- Build CFSTR_FILECONTENTS HGLOBAL (raw bytes) ---
+        // --- CFSTR_FILECONTENTS (raw bytes) ---
         // Electron/Chromium apps (e.g. WhatsApp Desktop) ignore CF_HDROP and only
         // read the FileGroupDescriptorW + FileContents virtual-file pair.
-        let file_bytes = std::fs::read(path).map_err(|e| e.to_string())?;
-        let h_contents =
-            GlobalAlloc(GMEM_MOVEABLE, file_bytes.len()).map_err(|e| e.to_string())?;
-        let contents_ptr = GlobalLock(h_contents);
-        if contents_ptr.is_null() {
-            let _ = GlobalFree(h_contents);
-            let _ = GlobalFree(h_fgd);
-            let _ = GlobalFree(h_drop);
-            return Err("Failed to lock global memory".into());
-        }
-        std::ptr::copy_nonoverlapping(file_bytes.as_ptr(), contents_ptr as *mut u8, file_bytes.len());
-        let _ = GlobalUnlock(h_contents);
+        let h_contents = block(&mut owned, file_bytes.len(), |ptr| {
+            std::ptr::copy_nonoverlapping(file_bytes.as_ptr(), ptr, file_bytes.len());
+        })?;
 
-        // --- Build CF_UNICODETEXT HGLOBAL (file path as fallback) ---
+        // --- CF_UNICODETEXT (file path as fallback) ---
         let path_wide: Vec<u16> = path
             .as_os_str()
             .encode_wide()
             .chain(std::iter::once(0))
             .collect();
         let text_size = path_wide.len() * 2;
-        let h_text = GlobalAlloc(GMEM_MOVEABLE, text_size).map_err(|e| e.to_string())?;
-        let text_ptr = GlobalLock(h_text);
-        if text_ptr.is_null() {
-            let _ = GlobalFree(h_text);
-            let _ = GlobalFree(h_contents);
-            let _ = GlobalFree(h_fgd);
-            let _ = GlobalFree(h_drop);
-            return Err("Failed to lock global memory".into());
-        }
-        std::ptr::copy_nonoverlapping(path_wide.as_ptr() as *const u8, text_ptr as *mut u8, text_size);
-        let _ = GlobalUnlock(h_text);
+        let h_text = block(&mut owned, text_size, |ptr| {
+            std::ptr::copy_nonoverlapping(path_wide.as_ptr() as *const u8, ptr, text_size);
+        })?;
 
         // --- Register custom clipboard format IDs ---
         let cf_descriptor = RegisterClipboardFormatW(w!("FileGroupDescriptorW"));
         let cf_contents = RegisterClipboardFormatW(w!("FileContents"));
 
         // --- Single clipboard session: set all formats ---
-        // A handle SetClipboardData accepted is owned by the clipboard and must
-        // never be freed here; only unaccepted ones are ours to release.
-        let mut owned = vec![h_drop, h_fgd, h_contents, h_text];
         let mut hdrop_ok = false;
-
         if OpenClipboard(HWND::default()).is_ok() {
             if EmptyClipboard().is_ok() {
                 for (format, handle) in [
@@ -133,7 +133,7 @@ pub fn copy_audio_file(path: &std::path::Path) -> Result<(), String> {
                     (13u32, h_text),
                 ] {
                     if SetClipboardData(format, HANDLE(handle.0)).is_ok() {
-                        owned.retain(|h| h.0 != handle.0);
+                        owned.0.retain(|h| h.0 != handle.0);
                         if format == 15 {
                             hdrop_ok = true;
                         }
@@ -142,10 +142,7 @@ pub fn copy_audio_file(path: &std::path::Path) -> Result<(), String> {
             }
             let _ = CloseClipboard();
         }
-
-        for h in owned {
-            let _ = GlobalFree(h);
-        }
+        drop(owned); // frees whatever the clipboard did not accept
 
         if hdrop_ok {
             Ok(())

@@ -128,7 +128,70 @@ pub fn prewarm() {
     }
 }
 
+/// Grammar-fix `text` (the dictation pass).
 pub fn correct(text: &str) -> String {
+    // One sentence at a time: the decoder has a step cap, and the model was
+    // trained on single sentences. Whitespace around each piece is kept as is.
+    split_sentences(text)
+        .into_iter()
+        .map(|r| {
+            let piece = &text[r];
+            let core = piece.trim();
+            if core.is_empty() {
+                return piece.to_string();
+            }
+            let lead = &piece[..piece.len() - piece.trim_start().len()];
+            let trail = &piece[piece.trim_end().len()..];
+            format!("{lead}{}{trail}", rewrite("Fix grammar", core))
+        })
+        .collect()
+}
+
+/// Byte ranges of the sentences in `text`, each with its trailing whitespace,
+/// together covering the whole text. A sentence ends at `.`, `!` or `?`
+/// followed by whitespace and then a capital letter or digit, so "e.g. the"
+/// stays in one piece.
+fn split_sentences(text: &str) -> Vec<std::ops::Range<usize>> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        if matches!(chars[i].1, '.' | '!' | '?') {
+            let mut j = i + 1;
+            while j < chars.len() && chars[j].1.is_whitespace() {
+                j += 1;
+            }
+            if j > i + 1 && j < chars.len() && (chars[j].1.is_uppercase() || chars[j].1.is_ascii_digit()) {
+                out.push(start..chars[j].0);
+                start = chars[j].0;
+                i = j;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    if start < text.len() {
+        out.push(start..text.len());
+    }
+    out
+}
+
+/// The highest-scoring token, skipping NaN scores (comparing a NaN used to
+/// panic); None when every score is NaN.
+fn best_token(logits: &[f32]) -> Option<i64> {
+    logits
+        .iter()
+        .enumerate()
+        .filter(|(_, v)| !v.is_nan())
+        .max_by(|a, b| a.1.total_cmp(b.1))
+        .map(|(i, _)| i as i64)
+}
+
+/// Run one CoEdIT instruction ("Fix grammar", "Make the sentence clear", ...)
+/// on `text`. Returns `text` unchanged when the model is missing, fails, or
+/// produces something the guards below reject.
+pub fn rewrite(instruction: &str, text: &str) -> String {
     let text_trim = text.trim();
     if text_trim.is_empty() {
         return text.to_string();
@@ -141,7 +204,8 @@ pub fn correct(text: &str) -> String {
     }
 
     // Cache: identical prior input returns instantly, no model call.
-    if let Some(hit) = cache_get(text_trim) {
+    let key = format!("{instruction}\n{text_trim}");
+    if let Some(hit) = cache_get(&key) {
         return hit;
     }
 
@@ -163,11 +227,16 @@ pub fn correct(text: &str) -> String {
         *t = Some(Instant::now());
     }
 
-    let prompt = format!("Fix grammar: {}", text_trim);
+    let prompt = format!("{instruction}: {text_trim}");
     let encoding = match c.tokenizer.encode(prompt, true) {
         Ok(e) => e,
         Err(_) => return text.to_string(),
     };
+    // A character outside T5's vocabulary (a Chinese name, an emoji, "{")
+    // encodes as <unk> and would be dropped from the output: keep the words.
+    if c.tokenizer.token_to_id("<unk>").map_or(false, |unk| encoding.get_ids().contains(&unk)) {
+        return text.to_string();
+    }
 
     let input_ids: Vec<i64> = encoding.get_ids().iter().map(|&x| x as i64).collect();
     let attn: Vec<i64> = encoding.get_attention_mask().iter().map(|&x| x as i64).collect();
@@ -218,6 +287,7 @@ pub fn correct(text: &str) -> String {
 
     let mut dec_ids: Vec<i64> = vec![0];
     let max_steps = (enc_len + 16).min(128);
+    let mut finished = false;
 
     let vocab = 32100;
 
@@ -273,17 +343,22 @@ pub fn correct(text: &str) -> String {
         let last = cur - 1;
         let base = last * vocab;
         
-        let next = logits_data[base..base+vocab]
-            .iter()
-            .enumerate()
-            .max_by(|a, b| a.1.partial_cmp(b.1).unwrap())
-            .map(|(i, _)| i as i64)
-            .unwrap();
+        let Some(next) = best_token(&logits_data[base..base + vocab]) else {
+            return text.to_string(); // every score NaN: keep the user's words
+        };
 
         if next == 1 {
+            finished = true;
             break;
         }
         dec_ids.push(next);
+    }
+
+    // Hit the step cap without the end token: the output is cut off and would
+    // lose the end of the text. Keep the user's words instead.
+    if !finished {
+        cache_put(key.clone(), text.to_string());
+        return text.to_string();
     }
 
     let out_ids: Vec<u32> = dec_ids[1..].iter().map(|&x| x as u32).collect();
@@ -306,7 +381,7 @@ pub fn correct(text: &str) -> String {
     let in_digits: String = text_trim.chars().filter(|c| c.is_ascii_digit()).collect();
     let out_digits: String = corrected.chars().filter(|c| c.is_ascii_digit()).collect();
     if in_digits != out_digits {
-        cache_put(text_trim.to_string(), text.to_string());
+        cache_put(key.clone(), text.to_string());
         return text.to_string();
     }
 
@@ -322,12 +397,12 @@ pub fn correct(text: &str) -> String {
             .filter(|w| out_lower.contains(&w.to_lowercase()))
             .count();
         if (kept as f32) < 0.5 * in_words.len() as f32 {
-            cache_put(text_trim.to_string(), text.to_string());
+            cache_put(key.clone(), text.to_string());
             return text.to_string();
         }
     }
 
-    cache_put(text_trim.to_string(), corrected.clone());
+    cache_put(key, corrected.clone());
     corrected
 }
 
@@ -362,6 +437,83 @@ mod tests {
         eprintln!("loaded={}  in=\"{}\"  out=\"{}\"", is_loaded(), input, out);
         assert!(is_loaded(), "model did not load — init_coedit returned None");
         assert_ne!(out, input, "model loaded but produced no correction");
+    }
+
+    // Bug: decoding stops at 128 tokens, so a long dictation's ending was cut
+    // off and pasted without it. Run with:
+    // cargo test --no-default-features coedit::tests::live_long_dictation_keeps_its_ending -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn live_long_dictation_keeps_its_ending() {
+        let input = "So today I want to talk about the plan for next week. \
+            First we need to finish the report that the team started on Monday. \
+            Then we should meet with the design people and go over the new screens. \
+            After that I think we can start testing the app on older laptops. \
+            We also need to check the download page because some users said it was slow. \
+            On Thursday we will look at the numbers from the last release. \
+            Next we write a short summary and send it to everyone before Friday afternoon. \
+            The week after that we plan the bigger update for the meeting recorder. \
+            It needs better speaker labels and a faster way to search old meetings. \
+            We also want the summary to show the main decisions at the very top. \
+            Some people asked for a dark theme that is easier on the eyes at night. \
+            Others want the hotkey to work in games without stealing focus. \
+            Last of all remember to bring the purple notebook.";
+        let out = correct(input);
+        eprintln!("loaded={}\nout=\"{out}\"", is_loaded());
+        assert!(is_loaded(), "model did not load");
+        assert!(out.to_lowercase().contains("purple notebook"), "ending lost: {out}");
+    }
+
+    // One run-on sentence (no full stops to split at) longer than the step cap:
+    // a cut-off output must be rejected, keeping the user's words.
+    #[test]
+    #[ignore]
+    fn live_run_on_sentence_is_never_cut_off() {
+        let input = "so today I want to talk about the plan for next week and first we need \
+            to finish the report that the team started on monday and then we should meet with \
+            the design people and go over the new screens and after that I think we can start \
+            testing the app on older laptops and we also need to check the download page because \
+            some users said it was slow and on thursday we will look at the numbers from the last \
+            release and then we write a short summary and send it to everyone before friday and \
+            the week after that we plan the bigger update for the meeting recorder which needs \
+            better speaker labels and last of all remember to bring the purple notebook";
+        let out = correct(input);
+        eprintln!("out=\"{out}\"");
+        assert!(is_loaded(), "model did not load");
+        assert!(out.to_lowercase().contains("purple notebook"), "ending lost: {out}");
+    }
+
+    #[test]
+    fn sentences_split_after_end_punctuation_before_a_capital() {
+        let t = "First one. Second one? Third one! e.g. not here. 4 starts too.";
+        let parts: Vec<&str> = split_sentences(t).into_iter().map(|r| &t[r]).collect();
+        assert_eq!(parts, ["First one. ", "Second one? ", "Third one! e.g. not here. ", "4 starts too."]);
+    }
+
+    #[test]
+    fn split_pieces_cover_the_whole_text() {
+        let t = "  One here.  Two here.\nThree";
+        let joined: String = split_sentences(t).into_iter().map(|r| &t[r]).collect();
+        assert_eq!(joined, t);
+    }
+
+    // Review #27: characters T5 can't encode became <unk> and were dropped.
+    #[test]
+    fn words_the_model_cannot_read_are_kept() {
+        let input = "Send the file to 张伟 tomorrow please.";
+        let out = correct(input);
+        if !is_loaded() {
+            println!("words_the_model_cannot_read_are_kept skip: model missing");
+            return;
+        }
+        assert!(out.contains("张伟"), "name dropped: {out}");
+    }
+
+    // Review #58: a NaN score panicked the decode step.
+    #[test]
+    fn a_nan_score_is_skipped_not_a_panic() {
+        assert_eq!(best_token(&[0.1, f32::NAN, 0.9, 0.3]), Some(2));
+        assert_eq!(best_token(&[f32::NAN, f32::NAN]), None);
     }
 
     #[test]

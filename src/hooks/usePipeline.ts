@@ -5,8 +5,7 @@ import { useStatsStore } from "../stores/statsStore";
 import { useSettingsStore } from "../stores/settingsStore";
 import { useUiStore } from "../stores/uiStore";
 import { useAnnounceStore } from "../stores/announceStore";
-import { applyDownloadProgress } from "../stores/modelStore";
-import type { RecordingState, DownloadProgress } from "../types";
+import type { RecordingState } from "../types";
 
 interface PipelineResult {
   id: number;
@@ -26,7 +25,6 @@ interface PipelineResult {
  *  - pipeline://state  → live recording status
  *  - pipeline://result → append to history
  *  - pipeline://error  → surface errors
- *  - download://progress → model download bars
  */
 export function usePipeline() {
   const addFull = useHistoryStore((s) => s.addFull);
@@ -65,9 +63,6 @@ export function usePipeline() {
         setError(e);
         announce(e);
       }),
-      listenEvent<DownloadProgress>("download://progress", (p) =>
-        applyDownloadProgress(p)
-      ),
     ];
     return () => {
       unsubs.forEach((u) => u.then((fn) => fn()));

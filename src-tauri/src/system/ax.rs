@@ -127,6 +127,13 @@ unsafe fn element_rect(el: AXUIElementRef) -> Option<(f64, f64, f64, f64)> {
 }
 
 /// Roles that are unambiguously editable text. Anything else has to prove it.
+/// A password field is role AXTextField with subrole AXSecureTextField (the
+/// subrole is what macOS sets; checking only the role let password text be
+/// read and sent to the checker).
+fn is_password(role: &str, subrole: &str) -> bool {
+    role == "AXSecureTextField" || subrole == "AXSecureTextField"
+}
+
 fn role_is_editable(role: &str) -> bool {
     matches!(role, "AXTextField" | "AXTextArea" | "AXComboBox" | "AXSearchField")
 }
@@ -245,7 +252,8 @@ pub fn focused_field() -> Result<Field, &'static str> {
         }
 
         let role = copy_string_attr(el, "AXRole").unwrap_or_default();
-        if role == "AXSecureTextField" {
+        let subrole = copy_string_attr(el, "AXSubrole").unwrap_or_default();
+        if is_password(&role, &subrole) {
             fail!("password field");
         }
 
@@ -271,8 +279,9 @@ pub fn focused_field() -> Result<Field, &'static str> {
             }
         }
 
+        // Capped like Windows and Linux (review #47).
         let text = match copy_string_attr(el, "AXValue") {
-            Some(t) => t,
+            Some(t) => crate::system::inline_types::cap_field_text(t),
             None => fail!("no value"),
         };
         if text.trim().is_empty() {
@@ -535,4 +544,17 @@ pub fn cursor_position() -> Option<(f64, f64)> {
 extern "C" {
     fn CGEventCreate(source: *const std::ffi::c_void) -> *const std::ffi::c_void;
     fn CGEventGetLocation(event: *const std::ffi::c_void) -> CGPoint;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_password;
+
+    #[test]
+    fn a_secure_text_field_is_a_password_field_by_role_or_subrole() {
+        assert!(is_password("AXTextField", "AXSecureTextField"), "how macOS reports it");
+        assert!(is_password("AXSecureTextField", ""));
+        assert!(!is_password("AXTextField", ""));
+        assert!(!is_password("AXTextArea", "AXSearchField"));
+    }
 }

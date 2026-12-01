@@ -146,6 +146,9 @@ pub fn show_popup(app: &AppHandle, info: &SquiggleInfo) {
         .shadow(false)
         .resizable(false)
         .focused(false)
+        // macOS: the first click on an inactive window only activated it, so
+        // a suggestion's onClick never fired (review #46).
+        .accept_first_mouse(true)
         .visible(false)
         .build();
         if let Err(e) = built {

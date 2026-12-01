@@ -17,7 +17,7 @@ fn engine_dir() -> PathBuf {
     crate::system::paths::bundled_dir().join("llama")
 }
 
-fn server_exe() -> PathBuf {
+pub(crate) fn server_exe() -> PathBuf {
     let name = if cfg!(windows) {
         "llama-server.exe"
     } else {
@@ -192,6 +192,15 @@ impl LlamaServer {
         Ok(())
     }
 
+    /// Stop the server if it runs `model_id`, so the model file can be
+    /// deleted: on Windows a running llama-server keeps the .gguf locked and
+    /// the delete failed with a sharing violation (review #39).
+    pub fn release(&mut self, model_id: &str) {
+        if self.is_running_model(model_id) {
+            self.stop();
+        }
+    }
+
     pub fn stop(&mut self) {
         if let Some(child) = self.child.take() {
             let mut child = child.lock().unwrap();
@@ -205,6 +214,21 @@ impl LlamaServer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sleeper() -> Child {
+        Command::new("ping").args(["-n", "30", "127.0.0.1"]).stdout(Stdio::null()).spawn().unwrap()
+    }
+
+    #[test]
+    fn releasing_a_model_stops_only_its_own_server() {
+        let mut s = LlamaServer { child: Some(Arc::new(Mutex::new(sleeper()))), model_id: Some("qwen".into()) };
+        s.release("other");
+        assert!(s.is_running_model("qwen"), "another model's delete must not stop the server");
+        let child = s.child.clone().unwrap();
+        s.release("qwen");
+        assert!(!s.is_running_model("qwen"));
+        assert!(child.lock().unwrap().try_wait().unwrap().is_some(), "the process must be gone");
+    }
 
     // A watcher from a stopped server must not be able to mark a NEWER server
     // as exited. Without the generation guard the late store lands after the
@@ -268,6 +292,8 @@ pub async fn transcribe_asr(app: &tauri::AppHandle, wav: &Path, model_id: &str, 
     use base64::Engine;
     use tauri::Manager;
     let (model, mmproj) = crate::models::registry::llama_asr_paths(model_id).ok_or(format!("model '{model_id}' is not downloaded"))?;
+    // Held from the model swap until the answer, so local AI writing can't swap the model mid-request.
+    let _turn = crate::LOCAL_LLM_TURN.lock().await;
     let started = {
         let state = app.state::<crate::AppState>();
         let mut server = state.llama.lock().map_err(|e| e.to_string())?;

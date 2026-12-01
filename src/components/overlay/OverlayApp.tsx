@@ -35,10 +35,13 @@ export default function OverlayApp() {
 
   const ttsControls = (tts === "speaking" || tts === "paused") && state === "idle";
 
-  // Opaque dark fill (this window is the pill; DWM rounds its corners).
+  // Windows: opaque dark fill (this window is the pill; DWM rounds its corners).
+  // macOS/Linux: the window is transparent, so the page must be too, or the
+  // rounded pill sits inside a dark square.
   useEffect(() => {
-    document.documentElement.style.background = PILL_BG;
-    document.body.style.background = PILL_BG;
+    const bg = navigator.userAgent.includes("Windows") ? PILL_BG : "transparent";
+    document.documentElement.style.background = bg;
+    document.body.style.background = bg;
     document.body.style.overflow = "hidden";
   }, []);
 
@@ -91,6 +94,12 @@ export default function OverlayApp() {
   return (
     <div
       data-tauri-drag-region
+      // Tauri maximizes a resizable window on a double-click of its drag region,
+      // and on Linux the pill is resizable (min=max pins it, see overlay.rs).
+      // Stopping it here keeps it from reaching Tauri's listener on document.
+      onMouseDown={(e) => {
+        if (e.detail === 2) e.stopPropagation();
+      }}
       onContextMenu={(e) => {
         e.preventDefault();
         setMenuOpen(true);

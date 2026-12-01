@@ -479,6 +479,7 @@ mod tests {
             work_ms: 0,
             lines: Vec::new(),
             summary: None,
+            summary_agent: None,
             redo: false,
             others: None,
         }

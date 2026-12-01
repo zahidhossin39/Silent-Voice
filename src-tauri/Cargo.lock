@@ -6961,6 +6961,7 @@ dependencies = [
  "tauri-plugin-updater",
  "tokenizers",
  "tokio",
+ "unicode-segmentation",
  "urlencoding",
  "webview2-com",
  "windows 0.58.0",

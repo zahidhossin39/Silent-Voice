@@ -35,7 +35,7 @@ pub async fn transcribe_dispatch(
             stt_api_key,
             stt_cloud_model,
             audio_path,
-            prompt_for(language, vocabulary),
+            cloud_prompt(language, vocabulary, use_vocabulary),
             language,
         )
         .await
@@ -45,7 +45,8 @@ pub async fn transcribe_dispatch(
             // downloaded, transcribe with it instead so the user never loses
             // their words — and tell them what happened.
             Err(cloud_err) => {
-                if registry::model_path(model_id).exists() {
+                // Any downloaded engine counts (Parakeet, Moonshine, SenseVoice…), not only Whisper .bin files.
+                if registry::stt_installed(model_id) {
                     crate::logging::log_error(
                         "stt",
                         &format!("cloud STT failed, falling back to local '{model_id}': {cloud_err}"),
@@ -100,6 +101,11 @@ pub async fn transcribe(
     use_vocabulary: bool,
     use_gpu: bool,
 ) -> Result<String, String> {
+    // Unselect in Model Store leaves no model; Transcribe and the Notetaker
+    // land here and would otherwise say "model '' is not downloaded".
+    if model_id.trim().is_empty() {
+        return Err("No voice model is selected. Pick one in the Model Store.".into());
+    }
     if let Ok(mut lock) = app.state::<crate::AppState>().last_stt_use.lock() {
         *lock = Some(std::time::Instant::now());
     }
@@ -231,6 +237,11 @@ pub async fn transcribe(
 /// So the prompt is only passed when it could plausibly belong to the target
 /// language's script. An all-ASCII vocabulary is useless to a non-Latin
 /// language anyway, which makes dropping it free.
+/// The vocabulary prompt for a cloud request: empty when "Use custom vocabulary" is off.
+fn cloud_prompt<'a>(language: &str, vocabulary: &'a str, use_vocabulary: bool) -> &'a str {
+    if use_vocabulary { prompt_for(language, vocabulary) } else { "" }
+}
+
 fn prompt_for<'a>(language: &str, vocabulary: &'a str) -> &'a str {
     // Of the languages this app offers, the ones not written in Latin script.
     const NON_LATIN: [&str; 10] =
@@ -247,6 +258,21 @@ fn prompt_for<'a>(language: &str, vocabulary: &'a str) -> &'a str {
     vocab
 }
 
+/// The settings a running whisper-server was started with. The preload and
+/// dictation must build the same key, or the first dictation reloads the
+/// model; so the vocabulary goes through `prompt_for` here, for both.
+fn server_key(model_id: &str, lang: &str, vocabulary: &str, use_gpu: bool, threads: u32) -> String {
+    format!("{model_id}|{lang}|{}|{use_gpu}|{threads}", prompt_for(lang, vocabulary))
+}
+
+/// Err once the whisper-server process has quit, so a wait for it ends now.
+fn alive(app: &AppHandle) -> Result<(), String> {
+    use tauri::Manager;
+    let state = app.state::<crate::AppState>();
+    let mut server = state.whisper_server.lock().map_err(|e| e.to_string())?;
+    server.check_alive()
+}
+
 /// Ensure the persistent whisper-server is running with the current settings
 /// (restarting it if any of them changed) and run one inference against it.
 #[allow(clippy::too_many_arguments)]
@@ -261,7 +287,7 @@ async fn transcribe_via_server(
     use_gpu: bool,
 ) -> Result<String, String> {
     use tauri::Manager;
-    let key = format!("{model_id}|{lang}|{}|{use_gpu}|{threads}", vocabulary.trim());
+    let key = server_key(model_id, lang, vocabulary, use_gpu, threads);
     let ready = {
         let state = app.state::<crate::AppState>();
         let mut server = state.whisper_server.lock().map_err(|e| e.to_string())?;
@@ -277,7 +303,7 @@ async fn transcribe_via_server(
     } else {
         std::time::Duration::from_secs(5)
     };
-    super::server::wait_ready(timeout).await?;
+    super::server::wait_ready(timeout, || alive(app)).await?;
     if !ready {
         if let Ok(mut server) = app.state::<crate::AppState>().whisper_server.lock() {
             server.mark_ready();
@@ -398,19 +424,21 @@ pub async fn preload(app: &AppHandle) -> Result<(), String> {
         if !model_path.exists() {
             return Ok(());
         }
-        let key = format!("{model_id}|{lang}|{}|{use_gpu}|{threads}", vocabulary.trim());
+        let key = server_key(&model_id, lang, &vocabulary, use_gpu, threads);
         let ready = {
             let state = app.state::<crate::AppState>();
             let Ok(mut server) = state.whisper_server.lock() else {
                 return Ok(());
             };
             if !server.is_running(&key) {
-                let _ = server.start(&model_path, &key, threads, lang, &vocabulary, use_gpu);
+                // Same prompt dictation will send (see `server_key`).
+                let prompt = prompt_for(lang, &vocabulary);
+                let _ = server.start(&model_path, &key, threads, lang, prompt, use_gpu);
             }
             server.is_ready()
         };
         if !ready
-            && super::server::wait_ready(std::time::Duration::from_secs(120))
+            && super::server::wait_ready(std::time::Duration::from_secs(120), || alive(app))
                 .await
                 .is_ok()
         {
@@ -441,6 +469,26 @@ pub async fn preload(app: &AppHandle) -> Result<(), String> {
 mod tests {
     use super::*;
 
+    // Review #49: the cloud request carried the vocabulary with the toggle off.
+    #[test]
+    fn the_cloud_gets_no_vocabulary_when_it_is_off() {
+        assert_eq!(cloud_prompt("en", "Zaid, Tauri", false), "");
+        assert_eq!(cloud_prompt("en", "Zaid, Tauri", true), "Zaid, Tauri");
+    }
+
+    // Review #49: a cloud failure only fell back to Whisper .bin models. Runs
+    // against this PC's models; skips where Parakeet isn't downloaded (CI).
+    #[test]
+    fn a_downloaded_parakeet_model_counts_for_the_fallback() {
+        let id = "parakeet-tdt-0.6b-v2";
+        if !registry::sherpa_stt_installed(id) {
+            println!("skip: {id} not downloaded");
+            return;
+        }
+        assert!(!registry::model_path(id).exists(), "the old check (a .bin file) misses it");
+        assert!(registry::stt_installed(id));
+    }
+
     // The bug this guards: an ASCII vocabulary romanised Bangla dictation.
     #[test]
     fn ascii_prompt_is_dropped_for_non_latin_languages() {
@@ -455,6 +503,17 @@ mod tests {
         // is for, so it survives.
         assert_eq!(prompt_for("bn", "কথা"), "কথা");
         assert_eq!(prompt_for("bn", "   "), "");
+    }
+
+    // The preload passes the vocabulary as typed; dictation passes it after
+    // `prompt_for`. Different keys meant the first dictation reloaded the model.
+    #[test]
+    fn preload_and_dictation_build_the_same_server_key() {
+        for (lang, vocab) in [("bn", "Zaid, Tauri"), ("ar", " claude "), ("en", "Zaid, Tauri"), ("bn", "কথা")] {
+            let preload = server_key("base", lang, vocab, true, 4);
+            let dictation = server_key("base", lang, prompt_for(lang, vocab), true, 4);
+            assert_eq!(preload, dictation, "{lang} / {vocab:?}");
+        }
     }
 
     #[test]

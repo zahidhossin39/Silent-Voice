@@ -14,7 +14,8 @@ import SquiggleOverlay from "./components/overlay/SquiggleOverlay";
 import SquigglePopup from "./components/overlay/SquigglePopup";
 import NoticeCard from "./components/overlay/NoticeCard";
 import Onboarding from "./components/onboarding/Onboarding";
-import { useModelStore } from "./stores/modelStore";
+import { applyDownloadProgress, useModelStore } from "./stores/modelStore";
+import type { DownloadProgress } from "./types";
 import { useSettingsStore } from "./stores/settingsStore";
 import { useHistoryStore } from "./stores/historyStore";
 import { useStatsStore } from "./stores/statsStore";
@@ -37,10 +38,12 @@ import {
   ThemeIcon,
   ProgressIcon,
   TranscribeIcon,
+  KeyboardIcon,
   NotetakerIcon,
 } from "./components/shared/NavIcons";
 import Progress from "./components/dashboard/Progress";
 import Transcribe from "./components/dashboard/Transcribe";
+import Shortcuts from "./components/dashboard/Shortcuts";
 import Notetaker, { useMeetingRecording } from "./components/dashboard/Notetaker";
 import { Titlebar } from "./components/shared/Titlebar";
 import ThemeSwitch from "./components/shared/ThemeSwitch";
@@ -48,13 +51,14 @@ import ThemeSwitch from "./components/shared/ThemeSwitch";
 const NAV = [
   { to: "/home", label: "Home", Icon: HomeIcon },
   { to: "/progress", label: "Progress", Icon: ProgressIcon },
-  { to: "/transcribe", label: "Transcribe", Icon: TranscribeIcon },
   { to: "/notetaker", label: "Notetaker", Icon: NotetakerIcon },
   { to: "/models", label: "Model Store", Icon: StoreIcon },
   { to: "/modes", label: "Writing styles", Icon: ModesIcon },
   { to: "/theme", label: "Theme", Icon: ThemeIcon },
+  { to: "/shortcuts", label: "Shortcuts", Icon: KeyboardIcon },
   { to: "/settings", label: "Settings", Icon: GearIcon },
   { to: "/history", label: "History", Icon: HistoryIcon },
+  { to: "/transcribe", label: "Transcribe", Icon: TranscribeIcon },
   { to: "/api", label: "Cloud providers", Icon: KeyIcon },
   { to: "/guide", label: "How to use", Icon: GuideIcon },
 ];
@@ -104,9 +108,23 @@ export default function App() {
       <div className="flex-1 overflow-hidden relative">
         {!hydrated ? null : !onboarded ? <Onboarding /> : <Dashboard />}
       </div>
+      <DownloadEvents />
       <Announcer />
     </div>
   );
+}
+
+// Download progress for every model bar. Lives above Onboarding and the
+// Dashboard: onboarding downloads the first model, and with the listener only
+// in the Dashboard its rail sat at 0% for the whole download (review #33).
+function DownloadEvents() {
+  useEffect(() => {
+    const un = listenEvent<DownloadProgress>("download://progress", applyDownloadProgress);
+    return () => {
+      un.then((f) => f());
+    };
+  }, []);
+  return null;
 }
 
 // Single polite live region for the whole app. Visually hidden; screen readers
@@ -297,6 +315,7 @@ function Dashboard() {
           <Route path="/theme" element={<Theme />} />
           <Route path="/api" element={<ApiKeys />} />
           <Route path="/settings" element={<Settings />} />
+          <Route path="/shortcuts" element={<Shortcuts />} />
           <Route path="/history" element={<History />} />
           <Route path="/guide" element={<Guide />} />
         </Routes>

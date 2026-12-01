@@ -1,27 +1,25 @@
 import { useEffect } from "react";
 import { useSettingsStore } from "../stores/settingsStore";
+import { jumpKeyOn, syncShortcut } from "../stores/hotkeyStore";
 import {
   recommendDeviceDefaults,
   updateRuntimeConfig,
-  setHotkey,
   setActiveMode,
   setTextReplacements,
   setBehavior,
   setAppProfiles,
   setAutostart,
   setTts,
+  setHotkey,
   setPasteLastHotkey,
+  setJumpHotkey,
   setPopupTheme,
   setPopupSurface,
   listenEvent,
 } from "../services/tauriBridge";
 import type { ResolvedAppProfile } from "../services/tauriBridge";
 import type { Mode, ApiProvider } from "../types";
-
-/** A cloud style's own model, else the provider's default. */
-function apiModel(mode: Mode, provider?: ApiProvider): string {
-  return mode.api_model || provider?.model || "";
-}
+import { apiModel } from "../services/modes";
 
 // Resolve a mode the same way set_active_mode does: for "api" modes pull the
 // provider's base URL / key / model; local modes use the mode's own model id.
@@ -88,12 +86,15 @@ export function useRuntimeSync() {
   const appendTrailingSpace = useSettingsStore((s) => s.settings.append_trailing_space);
   const dictationSound = useSettingsStore((s) => s.settings.dictation_sound);
   const coeditEnabled = useSettingsStore((s) => s.settings.coedit_enabled);
+  const inlineRewrites = useSettingsStore((s) => s.settings.inline_rewrites);
   const chunkOnSilence = useSettingsStore((s) => s.settings.chunk_on_silence);
   const saveAudio = useSettingsStore((s) => s.settings.save_audio);
   const audioClipLimit = useSettingsStore((s) => s.settings.audio_clip_limit);
   const modelUnloadMinutes = useSettingsStore((s) => s.settings.model_unload_minutes);
   const ttsVoice = useSettingsStore((s) => s.settings.active_tts_voice);
   const pasteLastHotkey = useSettingsStore((s) => s.settings.paste_last_hotkey);
+  const jumpHotkey = useSettingsStore((s) => s.settings.jump_hotkey);
+  const jumpEnabled = useSettingsStore((s) => s.settings.jump_enabled);
   const ttsHotkey = useSettingsStore((s) => s.settings.tts_hotkey);
   const ttsEnabled = useSettingsStore((s) => s.settings.tts_enabled);
   const autoStart = useSettingsStore((s) => s.settings.auto_start);
@@ -133,7 +134,10 @@ export function useRuntimeSync() {
     const sttProvider = sttCloudProviderId
       ? providers.find((p) => p.id === sttCloudProviderId && p.uses.includes("stt"))
       : undefined;
-    if (!model && !sttProvider) return;
+    // Before saved settings load, an empty model means "not known yet", so
+    // don't push it. After that it means the user unselected the model, and
+    // Rust must hear it or it keeps dictating with the old one.
+    if (!model && !sttProvider && !useSettingsStore.persist.hasHydrated()) return;
     updateRuntimeConfig(
       model,
       language,
@@ -150,7 +154,7 @@ export function useRuntimeSync() {
   }, [model, language, device, vocabulary, useVocabulary, vocabularyStrength, sttCloudProviderId, providers, useGpu]);
 
   useEffect(() => {
-    setHotkey(hotkey).catch(() => {});
+    void syncShortcut("hotkey", () => setHotkey(hotkey));
   }, [hotkey]);
 
   useEffect(() => {
@@ -167,6 +171,7 @@ export function useRuntimeSync() {
         toggleMode,
         inputSensitivity,
         inlineProofread,
+        inlineRewrites,
         highPerformance,
         performanceThreads,
         proofreadDisabledRules,
@@ -183,19 +188,23 @@ export function useRuntimeSync() {
       );
     }, 150);
     return () => clearTimeout(id);
-  }, [toggleMode, inputSensitivity, inlineProofread, highPerformance, performanceThreads, proofreadDisabledRules, gectorSensitivity, proofreadIgnoreApps, pillAutoHide, appendTrailingSpace, coeditEnabled, chunkOnSilence, saveAudio, audioClipLimit, modelUnloadMinutes, dictationSound]);
+  }, [toggleMode, inputSensitivity, inlineProofread, inlineRewrites, highPerformance, performanceThreads, proofreadDisabledRules, gectorSensitivity, proofreadIgnoreApps, pillAutoHide, appendTrailingSpace, coeditEnabled, chunkOnSilence, saveAudio, audioClipLimit, modelUnloadMinutes, dictationSound]);
 
   useEffect(() => {
     setAutostart(autoStart);
   }, [autoStart]);
 
   useEffect(() => {
-    setTts(ttsVoice ?? "", ttsHotkey, ttsEnabled);
+    void syncShortcut("tts", () => setTts(ttsVoice ?? "", ttsHotkey, ttsEnabled));
   }, [ttsVoice, ttsHotkey, ttsEnabled]);
 
   useEffect(() => {
-    setPasteLastHotkey(pasteLastHotkey);
+    void syncShortcut("paste_last", () => setPasteLastHotkey(pasteLastHotkey));
   }, [pasteLastHotkey]);
+
+  useEffect(() => {
+    void syncShortcut("jump", () => setJumpHotkey(jumpHotkey, jumpKeyOn({ jump_enabled: jumpEnabled, inline_proofread: inlineProofread })));
+  }, [jumpHotkey, jumpEnabled, inlineProofread]);
 
   useEffect(() => {
     setPopupTheme(popupTheme);

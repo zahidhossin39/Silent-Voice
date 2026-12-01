@@ -189,6 +189,15 @@ Cargo version: 1.96.0 MSVC. VS 2022 Build Tools with C++ workload already instal
 | 6 | Cloud API integration (OpenAI, OpenRouter, etc.) | ✅ Complete (generic OpenAI client) |
 | 7 | Polish + Windows installer + onboarding + auto-updater | ✅ Complete (v0.1.4). Done: onboarding wizard, app icon, error logging, NSIS installer, resource bundling fix, auto-updater. |
 
+### Release history (moved from CLAUDE.md)
+
+- **v0.3.0:** Notetaker "Record only" toggle + local MCP server so an AI agent transcribes meetings; window sized to the screen; Notetaker/Home/Model Store redesign for small screens with info icons; accuracy shown as accuracy.
+- **v0.2.0:** Transcribe a file; Notetaker meeting recorder with You/Others, echo gate + per-piece echo removal, CAM++ speaker counting, summaries; records Others on Mac and Linux; Linux bundled files load from `usr/lib/Silent Voice`; Mac/Linux unit tests in CI; models dropped from the store stay listed if downloaded.
+- **v0.1.14:** background transcription on by default with a 7 MB punctuation-repair model, paste verification, learn-from-edits underlines, on-screen problem card, start/stop sounds, Esc cancel, Alt+Shift+Z paste-last.
+- **v0.1.13:** Settings > System > Logs (save/copy/open); one log line per paste.
+- **v0.1.12:** macOS signed with the project's self-signed cert (Accessibility survives updates; `scripts/macos-signing.sh`), Cmd+V/Cmd+C sent on the main thread (fixed the post-dictation crash), AppImage keeps libwayland as a host fallback.
+- **Earlier:** Home's 12-week dictation strip (heatmap, days active, busiest day, words per dictation); onboarding rebuilt as a left-rail flow that downloads the model in the background; spoken fillers ("um", "uh") stripped from every transcript so Parakeet matches Whisper; Model Store overhaul (live HF trending feed, per-row device-fit dots, quant row picker), GECToR grammar pass, HF model browser.
+
 ---
 
 ## 6. The Pipeline (How Dictation Works End-to-End)
@@ -813,16 +822,28 @@ All toggles live in Settings and are pushed to Rust via `set_behavior` /
     TextPattern; `resolve_text_element()` finds it via
     `FindFirst(Descendants, HasKeyboardFocus==true)` when the focused element
     itself has no TextPattern, and feeds it to the normal lint/rect/fix path.
-    `apply_fix` resolves the same way. CRITICAL caveats: (1) needs
-    `windows-core` + the `implement` feature; the `#[implement]` handler impls
-    `..._Impl for FocusHandler_Impl` (not `for FocusHandler`). (2) The
-    screen-reader flag is SYSTEM-WIDE — it makes every Chromium/Electron app
-    build a11y trees (CPU/mem cost on weak machines). Since post-0.1.6 it is
-    engaged LAZILY in the watcher loop only while the "Inline proofreading"
-    toggle is ON, and disengaged (handler removed + flag reset) when the
-    toggle turns off — an app that never enables the feature costs the system
-    nothing. It is also RESET on app Exit (`reset_screen_reader()` in the
-    RunEvent::Exit handler) so the system doesn't stay in accessibility mode.
+    `apply_fix` resolves the same way. CURRENT MECHANISM (experiment-grammar):
+    `inline_check.rs` no longer sets the system-wide flag when the toggle
+    turns on. It still registers the focus handler, which keeps
+    `UiaClientsAreListening()` true. Chromium is woken per app instead, by
+    `system/chromium_a11y.rs`: on every new foreground window `wake(hwnd)`
+    sends `WM_GETOBJECT` with lParam 1 (Chromium's "screen reader detected"
+    id) to each `Chrome_RenderWidgetHostHWND` child. `system/win_events.rs`
+    also hooks `EVENT_SYSTEM_ALERT` system-wide and answers Chromium's probe
+    (idObject 1) the same way, so windows opened later wake too. Current
+    Chromium (fresh Edge, flag off) already exposed its textarea to UIA on a
+    plain query, so the wake is a safety net for WebView2 apps like WhatsApp.
+    FALLBACK: if a Chromium window's focused element still has no text element
+    and its FrameworkId is not "Chrome" (reason "no text element (no tree)")
+    for 4 s, the watcher turns the screen-reader flag on (logged).
+    `reset_screen_reader()` clears the flag only if Silent Voice set it
+    (static `FLAG_SET_BY_US`), so a real screen reader (NVDA, Narrator) keeps
+    it. Toggle-off and app Exit (`RunEvent::Exit`) both call it. A system-wide
+    flag makes every Chromium/Electron app build a11y trees (CPU/mem cost on
+    weak machines), which is why it is now only a fallback. CRITICAL caveat:
+    needs `windows-core` + the `implement` feature; the `#[implement]` handler
+    impls `..._Impl for FocusHandler_Impl` (not `for FocusHandler`).
+    WhatsApp without the flag is NOT yet re-verified after this change.
     Verified live: 3 squiggles render over WhatsApp's compose box for
     misspellings.
   - **Proofread popup UX (committed, not yet released):** the "Add to

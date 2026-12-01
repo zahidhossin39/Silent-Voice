@@ -20,8 +20,14 @@ pub mod hotkey;
 // Windows-only: UI Automation + Win32 layered windows have no
 // cross-platform equivalent. See PORTING.md.
 #[cfg(windows)]
+pub mod chromium_a11y;
+#[cfg(windows)]
+pub mod fix_input;
+#[cfg(windows)]
 pub mod inline_check;
+pub mod key_capture;
 pub mod job;
+pub mod lint_worker;
 pub mod notice;
 pub mod overlay;
 pub mod paste;
@@ -39,3 +45,5 @@ pub mod squiggle;
 pub mod textfmt;
 pub mod tray;
 pub mod tts;
+#[cfg(windows)]
+pub mod win_events;

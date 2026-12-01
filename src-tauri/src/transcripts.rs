@@ -63,6 +63,9 @@ pub struct Transcript {
     /// The meeting's Overview (Markdown), written by an LLM on request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
+    /// The AI agent (over MCP) that wrote the Overview, so it can be undone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary_agent: Option<String>,
     /// A saved meeting being transcribed again from its audio (not recording).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub redo: bool,
@@ -88,6 +91,7 @@ impl Transcript {
             work_ms: 0,
             lines: Vec::new(),
             summary: None,
+            summary_agent: None,
             redo: false,
             others: None,
         }
@@ -134,7 +138,11 @@ pub fn save(t: &Transcript) -> Result<(), String> {
 /// Write via a temp file + rename, so a crash mid-write never leaves half a file.
 pub(crate) fn save_in(dir: &Path, t: &Transcript) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    let tmp = dir.join(format!("{}.json.tmp", t.id));
+    // Own temp name per write: two writers (the app and the MCP server, or two
+    // agent calls) sharing one temp file could rename the other's half-written copy.
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = dir.join(format!("{}.json.{}-{n}.tmp", t.id, std::process::id()));
     std::fs::write(&tmp, serde_json::to_vec(t).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
     std::fs::rename(&tmp, path_in(dir, t.id)).map_err(|e| e.to_string())
 }
@@ -294,9 +302,67 @@ fn mark_interrupted_in(dir: &Path) {
             }
             t.status = Status::Stopped;
             t.redo = false;
+            // A meeting cut off by quitting never got its length (it's set at
+            // Stop): take it from the audio, which was kept to the end.
+            if t.kind == Kind::Meeting {
+                let ms = [Speaker::You, Speaker::Others].into_iter().filter_map(|s| repair_wav(&audio_path_in(dir, t.id, s))).max();
+                if let Some(ms) = ms.filter(|ms| *ms > 0) {
+                    t.duration_ms = Some(ms);
+                    if t.model_id == crate::meeting_job::RECORD_ONLY {
+                        // Only the audio was wanted: it's complete, so it waits for an agent like any other.
+                        t.done_ms = ms;
+                        t.status = Status::Recorded;
+                    }
+                }
+            }
             let _ = save_in(dir, &t);
         }
     }
+}
+
+/// A meeting's length from its saved audio, for a meeting that has none yet
+/// (cut off before Stop). Read-only: the app may still be writing the file.
+pub(crate) fn audio_ms_in(dir: &Path, id: i64) -> Option<u64> {
+    [Speaker::You, Speaker::Others].into_iter().filter_map(|s| wav_len(&audio_path_in(dir, id, s)).map(|(ms, _, _)| ms)).max()
+}
+
+/// A 16-bit PCM WAV's real length from its file size, plus its data length
+/// and the length its header claims. While recording the header is only
+/// rewritten every ~10 s, so after a quit it can be short. Only the plain
+/// 44-byte header the recorder writes is understood.
+fn wav_len(path: &Path) -> Option<(u64, u32, u32)> {
+    use std::io::Read;
+    let mut f = std::fs::File::open(path).ok()?;
+    let size = f.metadata().ok()?.len();
+    let mut h = [0u8; 44];
+    f.read_exact(&mut h).ok()?;
+    if &h[0..4] != b"RIFF" || &h[8..12] != b"WAVE" || &h[36..40] != b"data" {
+        return None;
+    }
+    let rate = u32::from_le_bytes(h[24..28].try_into().ok()?) as u64;
+    let block = u16::from_le_bytes(h[32..34].try_into().ok()?) as u64;
+    if rate == 0 || block == 0 {
+        return None;
+    }
+    let data = (size - 44) / block * block;
+    let data = u32::try_from(data).ok()?;
+    let claimed = u32::from_le_bytes(h[40..44].try_into().ok()?);
+    Some((data as u64 / block * 1000 / rate, data, claimed))
+}
+
+/// Make a cut-off WAV's header cover all its audio (players and the clip
+/// reader trust the header). Returns its length in ms.
+fn repair_wav(path: &Path) -> Option<u64> {
+    use std::io::{Seek, SeekFrom, Write};
+    let (ms, data, claimed) = wav_len(path)?;
+    if data != claimed {
+        let mut f = std::fs::OpenOptions::new().write(true).open(path).ok()?;
+        f.seek(SeekFrom::Start(4)).ok()?;
+        f.write_all(&(36 + data).to_le_bytes()).ok()?;
+        f.seek(SeekFrom::Start(40)).ok()?;
+        f.write_all(&data.to_le_bytes()).ok()?;
+    }
+    Some(ms)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -433,6 +499,7 @@ mod tests {
                 Line { start_ms: 3_661_005, end_ms: 3_725_500, text: "Last part.".into(), speaker: None, who: None },
             ],
             summary: None,
+            summary_agent: None,
             redo: false,
             others: None,
         }
@@ -515,6 +582,41 @@ Hiring plan"), "hello")).unwrap();
         let after: Vec<(i64, Status, usize)> = all_in(&dir).iter().map(|t| (t.id, t.status, t.lines.len())).collect();
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(after, vec![(3, Status::Failed, 2), (2, Status::Done, 2), (1, Status::Stopped, 2)]);
+    }
+
+    /// A `secs`-long 16 kHz WAV whose header claims only `claimed_secs`: what
+    /// quitting mid-recording leaves (the header is rewritten every ~10 s).
+    fn cut_off_wav(path: &Path, secs: u32, claimed_secs: u32) {
+        let spec = hound::WavSpec { channels: 1, sample_rate: 16_000, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
+        let mut w = hound::WavWriter::create(path, spec).unwrap();
+        for _ in 0..secs * 16_000 {
+            w.write_sample(0i16).unwrap();
+        }
+        w.finalize().unwrap();
+        let mut b = std::fs::read(path).unwrap();
+        let claimed = claimed_secs * 32_000;
+        b[4..8].copy_from_slice(&(36 + claimed).to_le_bytes());
+        b[40..44].copy_from_slice(&claimed.to_le_bytes());
+        std::fs::write(path, b).unwrap();
+    }
+
+    #[test]
+    fn a_record_only_meeting_cut_off_by_quitting_gets_its_full_length_at_startup() {
+        let dir = std::env::temp_dir().join(format!("sv-transcripts-cutoff-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut t = Transcript::new(9, Kind::Meeting, String::new(), String::new(), crate::meeting_job::RECORD_ONLY.into());
+        t.done_ms = 2_000; // last progress save, seconds before the quit
+        save_in(&dir, &t).unwrap();
+        cut_off_wav(&audio_path_in(&dir, 9, Speaker::You), 5, 2);
+        cut_off_wav(&audio_path_in(&dir, 9, Speaker::Others), 6, 3);
+        assert_eq!(audio_ms_in(&dir, 9), Some(6_000), "the agent sees the length before any repair");
+        mark_interrupted_in(&dir);
+        let after = load_in(&dir, 9).unwrap();
+        let header = hound::WavReader::open(audio_path_in(&dir, 9, Speaker::Others)).unwrap().duration();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!((after.status, after.duration_ms, after.done_ms), (Status::Recorded, Some(6_000), 6_000));
+        assert_eq!(header, 6 * 16_000, "the header now covers all the audio");
     }
 
     #[test]

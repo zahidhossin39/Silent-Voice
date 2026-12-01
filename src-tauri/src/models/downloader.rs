@@ -238,6 +238,13 @@ async fn extract_tar_bz2(
             if !rel_is_safe(&rel) {
                 continue;
             }
+            // A link could point outside `dest`, and a later entry written
+            // "through" it would land there too (review #43). Model archives
+            // never need links, so skip them.
+            let kind = entry.header().entry_type();
+            if kind.is_symlink() || kind.is_hard_link() {
+                continue;
+            }
             let target_path = dest_path.join(&rel);
 
             if entry.header().entry_type().is_dir() {
@@ -456,6 +463,19 @@ pub fn delete_gector_model() -> Result<(), String> {
     Ok(())
 }
 
+/// The folder whose `.part` files belong to `model_id`, for downloads that save
+/// under their own file names there (several files, or names from the URL).
+fn part_dir(model_id: &str) -> Option<std::path::PathBuf> {
+    match model_id {
+        "vad" => Some(registry::vad_dir()),
+        "coedit" => Some(registry::coedit_dir()),
+        "gector" => Some(registry::gector_dir()),
+        "speakers" => Some(registry::diarize_dir()),
+        id if registry::stt_engine(id) == registry::SttEngine::LlamaAsr => Some(registry::stt_model_dir(id)),
+        _ => None,
+    }
+}
+
 pub fn clean_part_and_emit_cancelled(app: &AppHandle, model_id: &str) {
     // Cancelling an already-PAUSED download has no live transfer to stop, so the
     // dest path is gone with it — the .part has to be found by name across every
@@ -470,13 +490,7 @@ pub fn clean_part_and_emit_cancelled(app: &AppHandle, model_id: &str) {
         registry::sherpa_voice_dir(model_id).join("model.onnx.part"),
     ];
 
-    let extra_dir = match model_id {
-        "vad" => Some(registry::vad_dir()),
-        "coedit" => Some(registry::coedit_dir()),
-        "gector" => Some(registry::gector_dir()),
-        _ => None,
-    };
-    if let Some(dir) = extra_dir {
+    if let Some(dir) = part_dir(model_id) {
         if let Ok(entries) = std::fs::read_dir(&dir) {
             for e in entries.flatten() {
                 let p = e.path();
@@ -488,9 +502,7 @@ pub fn clean_part_and_emit_cancelled(app: &AppHandle, model_id: &str) {
     }
 
     for p in candidate_parts {
-        if p.exists() {
-            let _ = std::fs::remove_file(p);
-        }
+        drop_part(&p);
     }
 
     emit(
@@ -565,7 +577,7 @@ pub async fn download_to(
         }
         Err(ref e) if e == "__cancelled__" => {
             let tmp = part_path(&dest);
-            let _ = std::fs::remove_file(&tmp);
+            drop_part(&tmp);
             emit(
                 &app,
                 DownloadProgress {
@@ -588,6 +600,34 @@ fn part_path(dest: &std::path::Path) -> std::path::PathBuf {
     dest.with_file_name(tmp_name)
 }
 
+/// Where a `.part` came from: its URL, then the server's ETag (may be empty).
+/// Two repos can share a file name ("model.gguf"), so a `.part` is only
+/// continued from the same URL, and with `If-Range` so a changed file
+/// restarts instead of getting a mismatched tail.
+fn source_path(tmp: &std::path::Path) -> std::path::PathBuf {
+    let mut n = tmp.file_name().unwrap_or_default().to_os_string();
+    n.push(".src");
+    tmp.with_file_name(n)
+}
+
+/// The `.part`'s ETag if it may be continued from `url`; otherwise the
+/// `.part` is deleted (a leftover from another URL, or one older than this
+/// note, can't be trusted) and None.
+fn resumable_etag(tmp: &std::path::Path, url: &str) -> Option<String> {
+    let note = std::fs::read_to_string(source_path(tmp)).unwrap_or_default();
+    let mut lines = note.lines();
+    if tmp.exists() && lines.next() == Some(url) {
+        return Some(lines.next().unwrap_or_default().to_string());
+    }
+    drop_part(tmp);
+    None
+}
+
+fn drop_part(tmp: &std::path::Path) {
+    let _ = std::fs::remove_file(tmp);
+    let _ = std::fs::remove_file(source_path(tmp));
+}
+
 /// The actual transport: resume-aware, retrying, size-verified fetch of `url`
 /// into `dest`. Kept free of `AppHandle` so it is testable without a Tauri
 /// runtime — progress is reported through `on_progress(downloaded, total)`.
@@ -595,12 +635,56 @@ async fn fetch_to_file(
     url: &str,
     dest: &std::path::Path,
     stop_flag: Option<&DownloadStopFlag>,
+    on_progress: impl FnMut(u64, u64),
+) -> Result<(), String> {
+    fetch_to_file_with(url, dest, stop_flag, STALL_AFTER, on_progress).await
+}
+
+/// No bytes for this long = the connection is dead even if it never closed
+/// (Wi-Fi switch, sleep): give up on it and retry from where we were.
+const STALL_AFTER: std::time::Duration = std::time::Duration::from_secs(30);
+
+enum Waited<T> {
+    Got(T),
+    Stopped,
+    Stalled,
+}
+
+/// Await `fut`, but look at the Pause/Cancel flag every 250 ms and give up
+/// after `limit`. Without this a stalled connection blocked forever: the flag
+/// was only read between chunks, and no chunk ever came.
+async fn wait_for<T>(fut: impl std::future::Future<Output = T>, stop_flag: Option<&DownloadStopFlag>, limit: std::time::Duration) -> Waited<T> {
+    tokio::pin!(fut);
+    let began = std::time::Instant::now();
+    loop {
+        if let Ok(v) = tokio::time::timeout(std::time::Duration::from_millis(250), &mut fut).await {
+            return Waited::Got(v);
+        }
+        if stop_flag.is_some_and(|f| f.stop.load(Ordering::Relaxed)) {
+            return Waited::Stopped;
+        }
+        if began.elapsed() >= limit {
+            return Waited::Stalled;
+        }
+    }
+}
+
+fn stopped(flag: Option<&DownloadStopFlag>) -> String {
+    if flag.is_some_and(|f| f.cancel.load(Ordering::Relaxed)) { "__cancelled__" } else { "__paused__" }.into()
+}
+
+async fn fetch_to_file_with(
+    url: &str,
+    dest: &std::path::Path,
+    stop_flag: Option<&DownloadStopFlag>,
+    stall_after: std::time::Duration,
     mut on_progress: impl FnMut(u64, u64),
 ) -> Result<(), String> {
     let tmp = part_path(dest);
 
     let client = reqwest::Client::builder()
         .user_agent("SilentVoice/0.1.6 (+https://github.com/zahidhossin39/Silent-Voice)")
+        .connect_timeout(std::time::Duration::from_secs(15))
         .build()
         .map_err(|e| e.to_string())?;
 
@@ -615,14 +699,24 @@ async fn fetch_to_file(
             }
         }
 
+        let etag = resumable_etag(&tmp, url);
         let resume_from = std::fs::metadata(&tmp).map(|m| m.len()).unwrap_or(0);
 
         let mut req = client.get(url);
         if resume_from > 0 {
             req = req.header("Range", format!("bytes={resume_from}-"));
+            // Changed since the .part began: the server sends it whole (200).
+            if let Some(tag) = etag.filter(|t| !t.is_empty()) {
+                req = req.header("If-Range", tag);
+            }
         }
 
-        let resp = match req.send().await {
+        let sent = match wait_for(req.send(), stop_flag, stall_after).await {
+            Waited::Got(r) => r.map_err(|e| e.to_string()),
+            Waited::Stopped => return Err(stopped(stop_flag)),
+            Waited::Stalled => Err(format!("the server sent no reply for {} s", stall_after.as_secs())),
+        };
+        let resp = match sent {
             Ok(r) => r,
             Err(e) => {
                 if attempt < 4 {
@@ -643,7 +737,7 @@ async fn fetch_to_file(
         // never recover from that, and keeping the .part would make every future
         // attempt fail the same way — so drop it and restart from scratch.
         if resp.status() == reqwest::StatusCode::RANGE_NOT_SATISFIABLE && resume_from > 0 {
-            let _ = std::fs::remove_file(&tmp);
+            drop_part(&tmp);
             if attempt < 4 {
                 continue;
             }
@@ -663,6 +757,9 @@ async fn fetch_to_file(
             } else {
                 // A 200 reply to a Range request means the server ignored it, so appending would corrupt the file by duplicating the leading bytes.
                 let f = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
+                // Only strong ETags work with If-Range; a weak one is never sent back.
+                let tag = resp.headers().get(reqwest::header::ETAG).and_then(|v| v.to_str().ok()).filter(|t| !t.starts_with("W/")).unwrap_or("");
+                std::fs::write(source_path(&tmp), format!("{url}\n{tag}\n")).map_err(|e| e.to_string())?;
                 (f, 0)
             };
 
@@ -676,17 +773,22 @@ async fn fetch_to_file(
         let mut stream_err: Option<String> = None;
         let mut last_emit = downloaded;
 
-        while let Some(chunk) = stream.next().await {
-            if let Some(flag) = stop_flag {
-                if flag.stop.load(Ordering::Relaxed) {
+        loop {
+            let next = match wait_for(stream.next(), stop_flag, stall_after).await {
+                Waited::Got(n) => n,
+                Waited::Stopped => {
                     let _ = file.flush();
-                    drop(file);
-                    if flag.cancel.load(Ordering::Relaxed) {
-                        return Err("__cancelled__".into());
-                    } else {
-                        return Err("__paused__".into());
-                    }
+                    return Err(stopped(stop_flag));
                 }
+                Waited::Stalled => {
+                    stream_err = Some(format!("no data for {} s", stall_after.as_secs()));
+                    break;
+                }
+            };
+            let Some(chunk) = next else { break };
+            if stop_flag.is_some_and(|f| f.stop.load(Ordering::Relaxed)) {
+                let _ = file.flush();
+                return Err(stopped(stop_flag));
             }
 
             let chunk = match chunk {
@@ -732,7 +834,7 @@ async fn fetch_to_file(
                 tokio::time::sleep(std::time::Duration::from_secs(2 * attempt as u64)).await;
                 continue;
             } else {
-                let _ = std::fs::remove_file(&tmp);
+                drop_part(&tmp);
                 return Err(format!(
                     "download truncated: expected {total} bytes, got {actual_len}"
                 ));
@@ -740,6 +842,7 @@ async fn fetch_to_file(
         }
 
         std::fs::rename(&tmp, dest).map_err(|e| e.to_string())?;
+        let _ = std::fs::remove_file(source_path(&tmp));
         return Ok(());
     }
 
@@ -773,6 +876,15 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
+    // Review #56: cancelling a paused speaker-model or Qwen3-ASR download left its .part files.
+    #[test]
+    fn a_cancelled_paused_download_sweeps_its_own_folder() {
+        assert_eq!(part_dir("speakers"), Some(registry::diarize_dir()));
+        assert_eq!(part_dir("qwen3-asr-0.6b"), Some(registry::stt_model_dir("qwen3-asr-0.6b")));
+        assert_eq!(part_dir("vad"), Some(registry::vad_dir()));
+        assert_eq!(part_dir("base.en"), None, "single-file models are found by name");
+    }
+
     const TOTAL: usize = 1000;
 
     fn body() -> Vec<u8> {
@@ -790,12 +902,25 @@ mod tests {
         /// Reject the Range (what a real server does when our .part is longer
         /// than the file it currently has).
         Range416,
+        /// Send half the bytes, then go silent with the connection still open:
+        /// a stall (Wi-Fi switch, sleep), which never ends on its own.
+        Stall,
     }
+
+    /// The file's version, as a real server's ETag.
+    const ETAG: &str = "\"v1\"";
 
     /// Serve `replies.len()` sequential requests on an ephemeral port, then stop.
     async fn spawn_server(replies: Vec<Reply>) -> u16 {
+        spawn_logged(replies).await.0
+    }
+
+    /// Same, plus the byte each served request started from (0 = from scratch).
+    async fn spawn_logged(replies: Vec<Reply>) -> (u16, std::sync::Arc<std::sync::Mutex<Vec<usize>>>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
+        let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let served = log.clone();
         tokio::spawn(async move {
             for reply in replies {
                 let Ok((mut sock, _)) = listener.accept().await else { return };
@@ -815,6 +940,10 @@ mod tests {
                     .and_then(|r| r.split('-').next())
                     .and_then(|n| n.trim().parse().ok())
                     .unwrap_or(0);
+                // If-Range with another version: the file changed, send it whole.
+                let if_range = text.split("if-range: ").nth(1).and_then(|r| r.lines().next()).map(str::trim);
+                let start = if if_range.is_some_and(|t| t != ETAG) { 0 } else { start };
+                served.lock().unwrap().push(start);
 
                 let full = body();
                 let _ = match reply {
@@ -827,10 +956,24 @@ mod tests {
                         )
                         .await
                     }
+                    Reply::Stall => {
+                        let head = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {TOTAL}\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n"
+                        );
+                        let _ = sock.write_all(head.as_bytes()).await;
+                        let _ = sock.write_all(&full[..TOTAL / 2]).await;
+                        let _ = sock.flush().await;
+                        // Hold the socket open, silent, past every test's patience.
+                        tokio::spawn(async move {
+                            tokio::time::sleep(std::time::Duration::from_secs(120)).await;
+                            drop(sock);
+                        });
+                        continue;
+                    }
                     Reply::Truncated => {
                         let remaining = TOTAL - start;
                         let head = format!(
-                            "HTTP/1.1 200 OK\r\nContent-Length: {remaining}\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n"
+                            "HTTP/1.1 200 OK\r\nContent-Length: {remaining}\r\nAccept-Ranges: bytes\r\nETag: {ETAG}\r\nConnection: close\r\n\r\n"
                         );
                         let _ = sock.write_all(head.as_bytes()).await;
                         sock.write_all(&full[start..start + remaining / 2]).await
@@ -838,7 +981,7 @@ mod tests {
                     _ if start > 0 && start < TOTAL => {
                         let last = TOTAL - 1;
                         let head = format!(
-                            "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes {start}-{last}/{TOTAL}\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n",
+                            "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes {start}-{last}/{TOTAL}\r\nAccept-Ranges: bytes\r\nETag: {ETAG}\r\nConnection: close\r\n\r\n",
                             TOTAL - start
                         );
                         let _ = sock.write_all(head.as_bytes()).await;
@@ -846,7 +989,7 @@ mod tests {
                     }
                     _ => {
                         let head = format!(
-                            "HTTP/1.1 200 OK\r\nContent-Length: {TOTAL}\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n"
+                            "HTTP/1.1 200 OK\r\nContent-Length: {TOTAL}\r\nAccept-Ranges: bytes\r\nETag: {ETAG}\r\nConnection: close\r\n\r\n"
                         );
                         let _ = sock.write_all(head.as_bytes()).await;
                         sock.write_all(&full).await
@@ -855,17 +998,57 @@ mod tests {
                 let _ = sock.shutdown().await;
             }
         });
-        port
+        (port, log)
     }
 
     /// A unique dest path per test so they can run in parallel.
     fn dest_for(name: &str) -> std::path::PathBuf {
         let p = std::env::temp_dir().join(format!("sv-dl-test-{name}.bin"));
         let _ = std::fs::remove_file(&p);
-        let mut part = p.file_name().unwrap().to_os_string();
-        part.push(".part");
-        let _ = std::fs::remove_file(p.with_file_name(part));
+        drop_part(&part_of(&p));
         p
+    }
+
+    /// A leftover `.part` holding `bytes`, noted as coming from `url` at `etag`.
+    fn leftover(dest: &std::path::Path, bytes: &[u8], url: &str, etag: &str) {
+        std::fs::write(part_of(dest), bytes).unwrap();
+        std::fs::write(source_path(&part_of(dest)), format!("{url}\n{etag}\n")).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_part_from_another_url_is_never_continued() {
+        let dest = dest_for("other-url");
+        let (port, served) = spawn_logged(vec![Reply::Serve]).await;
+        // Same file name, another repo: its first 400 bytes are not this file's.
+        leftover(&dest, &[7u8; 400], "https://huggingface.co/other/repo/resolve/main/model.bin", ETAG);
+        fetch_to_file(&format!("http://127.0.0.1:{port}/model.bin"), &dest, None, |_, _| {}).await.unwrap();
+        assert_eq!(*served.lock().unwrap(), vec![0], "started from scratch");
+        assert_eq!(std::fs::read(&dest).unwrap(), body());
+        assert!(!source_path(&part_of(&dest)).exists(), "the note goes with the .part");
+        let _ = std::fs::remove_file(&dest);
+    }
+
+    #[tokio::test]
+    async fn a_part_with_no_note_is_never_continued() {
+        let dest = dest_for("no-note");
+        let (port, served) = spawn_logged(vec![Reply::Serve]).await;
+        std::fs::write(part_of(&dest), [7u8; 400]).unwrap(); // from before notes existed
+        fetch_to_file(&format!("http://127.0.0.1:{port}/model.bin"), &dest, None, |_, _| {}).await.unwrap();
+        assert_eq!(*served.lock().unwrap(), vec![0]);
+        assert_eq!(std::fs::read(&dest).unwrap(), body());
+        let _ = std::fs::remove_file(&dest);
+    }
+
+    #[tokio::test]
+    async fn a_file_changed_on_the_server_is_fetched_whole() {
+        let dest = dest_for("changed");
+        let (port, served) = spawn_logged(vec![Reply::Serve]).await;
+        let url = format!("http://127.0.0.1:{port}/model.bin");
+        leftover(&dest, &[7u8; 400], &url, "\"v0\""); // began at an older version
+        fetch_to_file(&url, &dest, None, |_, _| {}).await.unwrap();
+        assert_eq!(*served.lock().unwrap(), vec![0], "If-Range made the server send it whole");
+        assert_eq!(std::fs::read(&dest).unwrap(), body());
+        let _ = std::fs::remove_file(&dest);
     }
 
     fn part_of(dest: &std::path::Path) -> std::path::PathBuf {
@@ -881,6 +1064,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_stalled_connection_is_dropped_and_the_download_resumes() {
+        let dest = dest_for("stall");
+        let port = spawn_server(vec![Reply::Stall, Reply::Serve]).await;
+        let url = format!("http://127.0.0.1:{port}/model.bin");
+        let t0 = std::time::Instant::now();
+        let got = fetch_to_file_with(&url, &dest, None, std::time::Duration::from_millis(500), |_, _| {}).await;
+        assert_eq!(got, Ok(()));
+        assert!(t0.elapsed() < std::time::Duration::from_secs(10), "took {:?}", t0.elapsed());
+        assert_eq!(std::fs::read(&dest).unwrap(), body());
+        let _ = std::fs::remove_file(&dest);
+    }
+
+    #[tokio::test]
+    async fn pause_works_while_no_data_arrives() {
+        let dest = dest_for("stall-pause");
+        let port = spawn_server(vec![Reply::Stall]).await;
+        let url = format!("http://127.0.0.1:{port}/model.bin");
+        let flag = std::sync::Arc::new(DownloadStopFlag::default());
+        let f = flag.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+            f.stop.store(true, Ordering::Relaxed);
+        });
+        let t0 = std::time::Instant::now();
+        let got = fetch_to_file_with(&url, &dest, Some(&flag), std::time::Duration::from_secs(60), |_, _| {}).await;
+        assert_eq!(got, Err("__paused__".to_string()));
+        assert!(t0.elapsed() < std::time::Duration::from_secs(2), "took {:?}", t0.elapsed());
+        assert_eq!(std::fs::metadata(part_of(&dest)).unwrap().len(), (TOTAL / 2) as u64, "what arrived is kept for resume");
+        let _ = std::fs::remove_file(part_of(&dest));
+    }
+
+    #[tokio::test]
     async fn full_download_writes_every_byte() {
         let dest = dest_for("full");
         run(vec![Reply::Serve], &dest).await.unwrap();
@@ -892,10 +1107,13 @@ mod tests {
     #[tokio::test]
     async fn resumes_from_an_existing_part_file() {
         let dest = dest_for("resume");
-        // Pretend a previous run already fetched the first 400 bytes.
-        std::fs::write(part_of(&dest), &body()[..400]).unwrap();
+        let (port, served) = spawn_logged(vec![Reply::Serve]).await;
+        let url = format!("http://127.0.0.1:{port}/model.bin");
+        // Pretend a previous run of this same URL already fetched the first 400 bytes.
+        leftover(&dest, &body()[..400], &url, ETAG);
 
-        run(vec![Reply::Serve], &dest).await.unwrap();
+        fetch_to_file(&url, &dest, None, |_, _| {}).await.unwrap();
+        assert_eq!(*served.lock().unwrap(), vec![400], "continued, not restarted");
 
         // Exactly the original bytes — not 1400, which is what appending a full
         // second body onto the partial file would produce.
@@ -918,9 +1136,12 @@ mod tests {
         // A leftover .part LONGER than the remote file makes the server reject
         // the Range with 416. Without the 416 branch this download could never
         // succeed again, on this run or any future one.
-        std::fs::write(part_of(&dest), vec![9u8; TOTAL + 400]).unwrap();
+        let (port, served) = spawn_logged(vec![Reply::Range416, Reply::Serve]).await;
+        let url = format!("http://127.0.0.1:{port}/model.bin");
+        leftover(&dest, &vec![9u8; TOTAL + 400], &url, ETAG);
 
-        run(vec![Reply::Range416, Reply::Serve], &dest).await.unwrap();
+        fetch_to_file(&url, &dest, None, |_, _| {}).await.unwrap();
+        assert_eq!(*served.lock().unwrap(), vec![TOTAL + 400, 0], "416, then from scratch");
 
         assert_eq!(std::fs::read(&dest).unwrap(), body());
         let _ = std::fs::remove_file(&dest);
@@ -975,6 +1196,47 @@ mod tests {
         assert_eq!(std::fs::read(dest.join("dotted.txt")).unwrap(), data);
         assert!(!archive_path.exists(), "archive should be deleted after extraction");
 
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    // Review #43: a link entry pointing outside the models folder, followed by
+    // a file "through" it, could write anywhere. Links are skipped.
+    #[tokio::test]
+    async fn extract_tar_bz2_skips_links() {
+        use bzip2::write::BzEncoder;
+        use bzip2::Compression;
+        use std::io::Write;
+
+        let tmp = std::env::temp_dir().join(format!("sv-test-links-{}", std::process::id()));
+        let dest = tmp.join("dest");
+        let archive_path = tmp.join("test.tar.bz2");
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&dest).unwrap();
+
+        let mut b = tar::Builder::new(Vec::new());
+        for (kind, name) in [(tar::EntryType::Symlink, "top/soft"), (tar::EntryType::Link, "top/hard")] {
+            let mut h = tar::Header::new_gnu();
+            h.set_entry_type(kind);
+            h.set_size(0);
+            h.set_mode(0o777);
+            h.set_link_name("../../outside").unwrap();
+            h.set_cksum();
+            b.append_data(&mut h, name, &[][..]).unwrap();
+        }
+        let data = b"weights";
+        let mut h = tar::Header::new_gnu();
+        h.set_size(data.len() as u64);
+        h.set_mode(0o644);
+        h.set_cksum();
+        b.append_data(&mut h, "top/model.bin", &data[..]).unwrap();
+        let mut enc = BzEncoder::new(Vec::new(), Compression::default());
+        enc.write_all(&b.into_inner().unwrap()).unwrap();
+        std::fs::write(&archive_path, enc.finish().unwrap()).unwrap();
+
+        extract_tar_bz2(archive_path.clone(), dest.clone(), true).await.unwrap();
+        assert_eq!(std::fs::read(dest.join("model.bin")).unwrap(), data);
+        assert!(std::fs::symlink_metadata(dest.join("soft")).is_err(), "symlink must not be created");
+        assert!(std::fs::symlink_metadata(dest.join("hard")).is_err(), "hard link must not be created");
         let _ = std::fs::remove_dir_all(&tmp);
     }
 

@@ -60,8 +60,8 @@ pub fn logical_core_count() -> usize {
 }
 
 pub fn detect() -> HardwareInfo {
-    let mut sys = System::new_all();
-    sys.refresh_all();
+    // new_all() already loads everything; a second refresh_all() doubled the cost.
+    let sys = System::new_all();
 
     let cpu_brand = sys
         .cpus()

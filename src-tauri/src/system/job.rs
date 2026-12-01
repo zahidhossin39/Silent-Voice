@@ -183,13 +183,18 @@ pub fn reap_orphans() {
     }
 }
 
+/// The sidecars to reap: exactly the paths they are launched from. These sit
+/// in `paths::bundled_dir()` (Contents/Resources on macOS, usr/lib/... on
+/// Linux), not next to the exe, so looking beside the exe never matched an
+/// installed build and an orphan kept its port after a crash (review #44).
+#[cfg(any(unix, test))]
+fn reap_targets() -> [std::path::PathBuf; 2] {
+    [crate::transcription::server::server_exe(), crate::llm::llama::server_exe()]
+}
+
 #[cfg(unix)]
 pub fn reap_orphans() {
-    let exe = std::env::current_exe().unwrap_or_default();
-    let app_dir = exe.parent().unwrap_or_else(|| std::path::Path::new(""));
-
-    let whisper_path = app_dir.join("whisper-server");
-    let llama_path = app_dir.join("llama").join("llama-server");
+    let [whisper_path, llama_path] = reap_targets();
 
     let mut reaped_count = 0;
 
@@ -200,7 +205,7 @@ pub fn reap_orphans() {
         if let Some(path_str) = path.to_str() {
             if let Ok(status) = std::process::Command::new("pkill")
                 .arg("-f")
-                .arg(path_str)
+                .arg(reap_pattern(path_str))
                 .status()
             {
                 if status.success() {
@@ -222,3 +227,46 @@ pub fn reap_orphans() {
 
 #[cfg(not(any(windows, unix)))]
 pub fn reap_orphans() {}
+
+/// The `pkill -f` pattern (an extended regex) for a sidecar path. The path is
+/// escaped so its dots match only dots, and an AppImage mount folder
+/// (`/tmp/.mount_XXXXXX`, new on every launch) matches any launch's mount, so
+/// a sidecar left by a crashed AppImage is still found.
+#[cfg(any(unix, test))]
+fn reap_pattern(path: &str) -> String {
+    let mut out = String::new();
+    for (i, part) in path.split('/').enumerate() {
+        if i > 0 {
+            out.push('/');
+        }
+        if part.starts_with(".mount_") {
+            out.push_str("\\.mount_[^/]*");
+            continue;
+        }
+        for c in part.chars() {
+            if "\\.+*?()|[]{}^$".contains(c) {
+                out.push('\\');
+            }
+            out.push(c);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod reap_tests {
+    #[test]
+    fn reap_pattern_matches_any_appimage_mount() {
+        let p = super::reap_pattern("/tmp/.mount_AbC123/usr/lib/Silent Voice/whisper-server");
+        assert_eq!(p, "/tmp/\\.mount_[^/]*/usr/lib/Silent Voice/whisper-server");
+        assert_eq!(super::reap_pattern("/usr/lib/silent.voice/llama/llama-server"), "/usr/lib/silent\\.voice/llama/llama-server");
+    }
+
+    #[test]
+    fn reaps_the_paths_the_sidecars_launch_from() {
+        let bundled = crate::system::paths::bundled_dir();
+        for p in super::reap_targets() {
+            assert!(p.starts_with(&bundled), "{} is not under {}", p.display(), bundled.display());
+        }
+    }
+}

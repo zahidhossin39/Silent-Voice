@@ -87,7 +87,12 @@ fn wait_modifiers_released() {}
 /// Copy the current selection via Ctrl+C without clobbering the clipboard.
 fn copy_selection() -> Result<String, String> {
     wait_modifiers_released();
+    // Windows: keep EVERY format (images, copied files, rich text), like paste
+    // does, so reading aloud never wipes a copied screenshot or file.
+    #[cfg(windows)]
+    let original = super::paste::win_clip::save();
     let mut clipboard = Clipboard::new().map_err(|e| e.to_string())?;
+    #[cfg(not(windows))]
     let original = clipboard.get_text().ok();
     // Clear so we can tell "nothing was selected" from "old clipboard text".
     let _ = clipboard.clear();
@@ -98,6 +103,12 @@ fn copy_selection() -> Result<String, String> {
     let selected = clipboard.get_text().unwrap_or_default();
 
     // Put the user's original clipboard back.
+    #[cfg(windows)]
+    if !original.is_empty() {
+        drop(clipboard);
+        super::paste::win_clip::restore(&original);
+    }
+    #[cfg(not(windows))]
     if let Some(orig) = original {
         let _ = clipboard.set_text(orig);
     }
@@ -152,6 +163,8 @@ pub fn read_selection(app: &AppHandle) {
                 return;
             }
         };
+        // Length only: the text itself never goes in the log (logs are shared in bug reports).
+        crate::logging::log_info("tts", &format!("read aloud: {} chars selected", text.chars().count()));
         if text.is_empty() {
             report(&app, "Nothing selected — highlight some text, then press the read-aloud hotkey.");
             let _ = app.emit("tts://state", "idle");
@@ -161,24 +174,42 @@ pub fn read_selection(app: &AppHandle) {
     });
 }
 
-/// Speak an explicit string with the active voice (Settings "Test voice").
-pub fn speak_text(app: &AppHandle, text: String) {
+/// Speak an explicit string (Settings "Test voice", Model Store "Preview").
+/// `voice_id` picks a voice for this one sample; None uses the active voice.
+pub fn speak_text(app: &AppHandle, text: String, voice_id: Option<String>) {
     let state = app.state::<AppState>();
     if state.tts.speaking.load(Ordering::SeqCst) {
         stop(app);
         return;
     }
-    let voice_id = state
+    let active = state
         .config
         .lock()
         .map(|c| c.tts_voice_id.clone())
         .unwrap_or_default();
+    let voice_id = voice_to_speak(voice_id, active);
     let voice = if voice_id.is_empty() { None } else { resolve_voice(&voice_id) };
     let Some(voice) = voice else {
         report(app, "No voice downloaded — pick one in Model Store → Text-to-Speech.");
         return;
     };
     spawn_playback(app, voice, text);
+}
+
+/// The voice a sample plays in: the one asked for (a Model Store row), else the active one.
+fn voice_to_speak(requested: Option<String>, active: String) -> String {
+    requested.filter(|v| !v.is_empty()).unwrap_or(active)
+}
+
+#[cfg(test)]
+mod voice_tests {
+    // Review #35: every row's Preview played the active voice.
+    #[test]
+    fn a_preview_plays_its_own_voice() {
+        assert_eq!(super::voice_to_speak(Some("en_GB-alba".into()), "en_US-amy".into()), "en_GB-alba");
+        assert_eq!(super::voice_to_speak(None, "en_US-amy".into()), "en_US-amy");
+        assert_eq!(super::voice_to_speak(Some(String::new()), "en_US-amy".into()), "en_US-amy");
+    }
 }
 
 /// A downloaded voice, resolved to whichever bundled engine can speak it.
@@ -311,6 +342,34 @@ fn synthesize(voice: &Voice, text: &str, wav: &std::path::Path, num_threads: i32
     Ok(())
 }
 
+/// Fold the commands pressed during synthesis: None if any was Stop, else
+/// whether playback starts paused (the last Pause/Resume wins).
+fn after_synthesis(cmds: Vec<TtsCmd>) -> Option<bool> {
+    let mut paused = false;
+    for cmd in cmds {
+        match cmd {
+            TtsCmd::Stop => return None,
+            TtsCmd::Pause => paused = true,
+            TtsCmd::Resume => paused = false,
+        }
+    }
+    Some(paused)
+}
+
+#[cfg(test)]
+mod synthesis_cmd_tests {
+    use super::{after_synthesis, TtsCmd};
+
+    // Review #53: a Pause (or a Stop queued behind it) pressed during synthesis was dropped.
+    #[test]
+    fn commands_pressed_while_synthesizing_are_all_kept() {
+        assert_eq!(after_synthesis(vec![TtsCmd::Pause]), Some(true));
+        assert_eq!(after_synthesis(vec![TtsCmd::Pause, TtsCmd::Stop]), None);
+        assert_eq!(after_synthesis(vec![TtsCmd::Pause, TtsCmd::Resume]), Some(false));
+        assert_eq!(after_synthesis(vec![]), Some(false));
+    }
+}
+
 fn synth_and_play(
     app: &AppHandle,
     voice: &Voice,
@@ -331,12 +390,21 @@ fn synth_and_play(
 
     synthesize(voice, text, &wav, threads)?;
 
-    // Cancelled while synthesizing?
-    if matches!(rx.try_recv(), Ok(TtsCmd::Stop) | Err(TryRecvError::Disconnected)) {
-        return Ok(());
+    // Every Pause/Resume/Stop pressed while synthesizing, in order (reading
+    // only the first used to drop a Pause, or a Stop queued behind it).
+    let mut queued = Vec::new();
+    loop {
+        match rx.try_recv() {
+            Ok(cmd) => queued.push(cmd),
+            Err(TryRecvError::Empty) => break,
+            Err(TryRecvError::Disconnected) => return Ok(()),
+        }
     }
+    let Some(start_paused) = after_synthesis(queued) else {
+        return Ok(()); // stopped while synthesizing
+    };
 
-    let _ = app.emit("tts://state", "speaking");
+    let _ = app.emit("tts://state", if start_paused { "paused" } else { "speaking" });
 
     let (_stream, handle) =
         rodio::OutputStream::try_default().map_err(|e| format!("no audio output: {e}"))?;
@@ -345,6 +413,9 @@ fn synth_and_play(
     let source =
         rodio::Decoder::new(std::io::BufReader::new(file)).map_err(|e| e.to_string())?;
     sink.append(source);
+    if start_paused {
+        sink.pause();
+    }
 
     loop {
         match rx.try_recv() {

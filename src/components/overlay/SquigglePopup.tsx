@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { applyInlineFix } from "../../services/tauriBridge";
 import { listenEvent } from "../../services/tauriBridge";
+import { CATEGORY_COLOR } from "./squiggleColors";
 
 // Suggestion popup for one flagged word on macOS. Unlike the underline overlay
 // this window takes clicks — Rust holds a retained reference to the field, so
@@ -11,7 +12,7 @@ type Squiggle = {
   y: number;
   w: number;
   h: number;
-  spelling: boolean;
+  category: "spelling" | "grammar" | "clarity";
   message: string;
   suggestions: string[];
   start: number;
@@ -37,7 +38,7 @@ export default function SquigglePopup() {
 
   if (!info) return null;
 
-  const accent = info.spelling ? "#ef4444" : "#3b82f6";
+  const accent = CATEGORY_COLOR[info.category];
 
   async function choose(replacement: string) {
     if (!info || busy) return;

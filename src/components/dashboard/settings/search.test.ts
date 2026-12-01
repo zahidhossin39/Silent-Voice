@@ -7,8 +7,6 @@ function ctx(patch: Partial<Ctx["s"]> = {}, extra: Partial<Ctx> = {}): Ctx {
   return {
     s: { ...DEFAULT_SETTINGS, ...patch },
     set: () => {},
-    onHotkey: () => {},
-    hotkeyError: null,
     devices: [],
     gpuName: null,
     coeditReady: false,

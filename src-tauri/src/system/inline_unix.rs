@@ -44,8 +44,16 @@ const UNAVAILABLE_MS: u64 = 3000;
 /// Apply the fix the popup is offering. Called from the Tauri command thread;
 /// each backend handles its own thread-affinity rules.
 pub fn apply_pending_fix(start: usize, end: usize, expected: &str, replacement: &str) -> bool {
-    backend::apply_fix(start, end, expected, replacement)
+    let ok = backend::apply_fix(start, end, expected, replacement);
+    // The popup is done either way; the watcher closes it on its next pass.
+    FIX_DONE.store(true, std::sync::atomic::Ordering::Relaxed);
+    ok
 }
+
+/// Set once a suggestion click has been handled. Without it, the "pointer is
+/// on the popup" hold (review #46) kept a used, disabled popup up for as long
+/// as the pointer stayed there.
+static FIX_DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub fn start(app: AppHandle) {
     std::thread::spawn(move || watcher(app));
@@ -183,7 +191,18 @@ fn watcher(app: AppHandle) {
             crate::logging::log_info("inline_unix", reason);
         }
 
-        if squiggles.is_empty() {
+        // Clicking the popup moves focus to Silent Voice, so this poll sees no
+        // field. Dropping everything then threw away the field the fix is
+        // about to write to (review #46): keep it while the pointer is on the
+        // popup, and let the next real focus change clear it.
+        if FIX_DONE.swap(false, std::sync::atomic::Ordering::Relaxed) && popup_for.is_some() {
+            popup_for = None;
+            super::squiggle_overlay::hide_popup(&app);
+        }
+        let using_popup = popup_for.is_some() && super::squiggle_overlay::cursor_over_popup(&app);
+        if squiggles.is_empty() && using_popup {
+            // Leave the field, underlines and popup as they are.
+        } else if squiggles.is_empty() {
             if active {
                 super::squiggle_overlay::clear(&app);
                 super::squiggle_overlay::hide_popup(&app);
@@ -299,7 +318,7 @@ fn poll_once(
             y: y as i32,
             w: w as i32,
             h: h as i32,
-            spelling: issue.kind.contains("Spell"),
+            category: super::inline_types::Category::of(&issue.kind),
             message: issue.message.clone(),
             suggestions: issue.suggestions.clone(),
             start: issue.start,

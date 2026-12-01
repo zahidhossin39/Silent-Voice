@@ -162,7 +162,7 @@ export interface ApiProvider {
 }
 
 // ---------- Text replacements (spoken trigger → inserted text) ----------
-// e.g. { trigger: "my email", replacement: "zahidhosson28@gmail.com" }.
+// e.g. { trigger: "my email", replacement: "jane@example.com" }.
 // Applied to the transcript after AI processing, just before pasting.
 export interface TextReplacement {
   id: string;
@@ -244,6 +244,7 @@ export interface Settings {
   toggle_mode: boolean; // double-tap the hotkey to lock recording on; single press stops
   input_sensitivity: number; // 0-100 (Discord-style): how loud a sound must be to count as speech
   inline_proofread: boolean; // squiggles under spelling/grammar errors in any app's text field (English)
+  inline_rewrites: boolean; // purple "clearer wording" underlines from CoEdIT on finished sentences (needs the CoEdIT model)
   coedit_enabled: boolean; // AI grammar correction of dictated text (CoEdIT); off = raw transcript
   chunk_on_silence: boolean; // background transcription at natural silence boundaries
   proofread_disabled_rules: string[]; // Harper rule ids the user turned off (plus our "Filler" pseudo-rule)
@@ -254,6 +255,8 @@ export interface Settings {
   append_trailing_space: boolean; // add a space after pasted text so the next dictation has a gap
   active_tts_voice: string | null; // Piper voice id for read-aloud; null = none selected
   paste_last_hotkey: string; // global hotkey that pastes the last dictation again
+  jump_hotkey: string; // global hotkey that opens the suggestion card on the next underline
+  jump_enabled: boolean; // the jump key is registered at all
   tts_hotkey: string; // global hotkey that reads the current text selection aloud
   tts_enabled: boolean; // read-aloud on/off; when false the hotkey is unregistered
   onboarded: boolean; // true once the first-launch setup wizard has been completed/skipped

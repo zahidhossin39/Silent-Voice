@@ -153,7 +153,7 @@ export default function ModelStore() {
         <>
           <p className="mb-4 text-xs text-sv-muted">
             Voices for <strong>read-aloud</strong>: select text in any app and
-            press the read-aloud hotkey (Settings → Read aloud) to hear it.
+            press the read-aloud key (set it in Shortcuts) to hear it.
             All voices run on your CPU — "fast" tiers respond quickest;
             "natural" tiers sound best but take a moment longer.{" "}
             <strong>Tip:</strong> a voice can only pronounce its own language —
@@ -276,7 +276,8 @@ function TtsCard({
       // A voice can only pronounce its own language — English text through a
       // Bangla model comes out as gibberish, which reads as a broken voice.
       await ttsSpeakText(
-        TTS_SAMPLE_TEXT[voice.language] ?? TTS_SAMPLE_TEXT.default
+        TTS_SAMPLE_TEXT[voice.language] ?? TTS_SAMPLE_TEXT.default,
+        voice.id
       );
     } finally {
       setPlaying(false);

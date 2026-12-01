@@ -103,6 +103,36 @@ fn build_linter(vocabulary: &str, disabled_rules: &[String]) -> (Arc<MergedDicti
     (dict, linter)
 }
 
+/// Harper can flag one misspelled word twice ("nam": Spelling, plus
+/// Capitalization to "Nam"). Both got drawn and the blue one hid the red, so
+/// one word gets one issue: the Spelling one. But the twin's fix can be the
+/// right one ("paypal" -> "PayPal" while spelling offers "papal"), so a twin
+/// fix that is the same word in another case AND a real dictionary entry
+/// becomes the second suggestion. The dictionary check keeps sentence-start
+/// noise like "Recieve" out.
+fn merge_same_span_into_spelling(issues: &mut Vec<ProofIssue>, text: &str, dict: &dyn harper_core::spell::Dictionary) {
+    let spelled: Vec<usize> = (0..issues.len()).filter(|&i| issues[i].kind == "Spelling").collect();
+    for &s in &spelled {
+        let (start, end) = (issues[s].start, issues[s].end);
+        let word: String = text.chars().skip(start).take(end - start).collect();
+        let case_fixes: Vec<String> = issues
+            .iter()
+            .filter(|o| o.kind != "Spelling" && o.start == start && o.end == end)
+            .flat_map(|o| o.suggestions.iter().cloned())
+            .filter(|f| f != &word && f.to_lowercase() == word.to_lowercase() && dict.contains_exact_word_str(f))
+            .collect();
+        let sugg = &mut issues[s].suggestions;
+        for f in case_fixes {
+            if !sugg.contains(&f) {
+                sugg.insert(sugg.len().min(1), f);
+                sugg.truncate(3);
+            }
+        }
+    }
+    let spans: Vec<(usize, usize)> = spelled.iter().map(|&s| (issues[s].start, issues[s].end)).collect();
+    issues.retain(|i| i.kind == "Spelling" || !spans.contains(&(i.start, i.end)));
+}
+
 #[derive(Serialize, Clone)]
 pub struct ProofIssue {
     /// Char-index range into the checked text (exclusive end).
@@ -119,10 +149,48 @@ pub struct ProofIssue {
 /// Check `text`, treating each word of `vocabulary` (comma/newline separated)
 /// as correctly spelled. `disabled_rules` holds Harper rule ids the user
 /// turned off in Settings (unknown ids are ignored by Harper).
+/// Drop a "capitalize" fix on the first word. For checked text that starts
+/// mid-sentence (the top line of a scrolled field), not a real sentence start.
+pub fn drop_opening_capital(issues: &mut Vec<ProofIssue>, text: &str) {
+    let first_end = text.chars().position(|c| c.is_whitespace()).unwrap_or(text.chars().count());
+    issues.retain(|i| !(i.kind == "Capitalization" && i.start < first_end));
+}
+
+/// An insertion at `at` shown as a fix on the word starting at `from`: keep
+/// everything in between ("home. " + "I " → "home. I "), not just the word.
+fn widened_insertion(chars: &[char], from: usize, at: usize, insert: &str) -> String {
+    let mut s: String = chars[from..at].iter().collect();
+    s.push_str(insert);
+    s
+}
+
 pub fn check(text: &str, vocabulary: &str, disabled_rules: &[String], gector_sensitivity: &str) -> Vec<ProofIssue> {
+    check_timed(text, vocabulary, disabled_rules, gector_sensitivity, &|| false)
+        .map(|(issues, _)| issues)
+        .unwrap_or_default()
+}
+
+/// Where a lint spent its time, for the inline checker's timing log.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct LintTiming {
+    pub harper_ms: u128,
+    pub gector_ms: u128,
+}
+
+/// `check` plus timings, cancellable between GECToR sentences. None means
+/// `cancel` said the text went stale before the lint finished.
+pub fn check_timed(
+    text: &str,
+    vocabulary: &str,
+    disabled_rules: &[String],
+    gector_sensitivity: &str,
+    cancel: &dyn Fn() -> bool,
+) -> Option<(Vec<ProofIssue>, LintTiming)> {
+    let mut timing = LintTiming::default();
     if looks_like_code(text) {
-        return Vec::new();
+        return Some((Vec::new(), timing));
     }
+    let harper_start = std::time::Instant::now();
 
     let custom_lower: std::collections::HashSet<String> = vocabulary
         .split([',', '\n'])
@@ -174,7 +242,9 @@ pub fn check(text: &str, vocabulary: &str, disabled_rules: &[String], gector_sen
                 .collect(),
         })
         .collect();
+    merge_same_span_into_spelling(&mut issues, text, &*cached.dict);
     drop(cache_guard); // don't hold the linter lock through GECToR below
+    timing.harper_ms = harper_start.elapsed().as_millis();
     // Scan text for consecutive duplicate words
     let chars: Vec<char> = text.chars().collect();
     struct Word {
@@ -240,7 +310,9 @@ pub fn check(text: &str, vocabulary: &str, disabled_rules: &[String], gector_sen
 
     // --- GECToR Integration ---
     if !disabled_rules.iter().any(|r| r == "Gector") {
-        let gector_edits = crate::gector::check(text, gector_sensitivity);
+        let gector_start = std::time::Instant::now();
+        let gector_edits = crate::gector::check_cancellable(text, gector_sensitivity, cancel)?;
+        timing.gector_ms = gector_start.elapsed().as_millis();
         for edit in gector_edits {
             let mut start = edit.start;
             let end = edit.end;
@@ -248,8 +320,8 @@ pub fn check(text: &str, vocabulary: &str, disabled_rules: &[String], gector_sen
             
             if start == end && edit.tag.starts_with("$APPEND_") {
                 if let Some(prev_w) = words.iter().rev().find(|w| w.end <= start) {
+                    suggestion = widened_insertion(&chars, prev_w.start, start, &suggestion);
                     start = prev_w.start;
-                    suggestion = format!("{}{}", prev_w.text, suggestion);
                 }
             }
 
@@ -302,12 +374,123 @@ pub fn check(text: &str, vocabulary: &str, disabled_rules: &[String], gector_sen
     }
 
     issues.sort_by_key(|i| i.start);
-    issues
+    Some((issues, timing))
 }
 
 #[cfg(test)]
 mod tests {
+    // Review #31: a scrolled field's visible text starts mid-sentence; its first
+    // word must not get a "capitalize" fix.
+    #[test]
+    fn a_mid_sentence_start_gets_no_capital_fix() {
+        let text = "onto the next page and then we stop.";
+        let mut issues = super::check(text, "", &["Gector".to_string()], "balanced");
+        assert!(issues.iter().any(|i| i.start == 0 && i.kind == "Capitalization"),
+            "expected Harper to flag the opening word: {:?}", issues.iter().map(|i| (i.start, &i.kind)).collect::<Vec<_>>());
+        super::drop_opening_capital(&mut issues, text);
+        assert!(!issues.iter().any(|i| i.start == 0 && i.kind == "Capitalization"));
+    }
+
+    // Review #26: "home. Was" used to become "homeI Was".
+    #[test]
+    fn an_insertion_after_punctuation_keeps_the_punctuation() {
+        let chars: Vec<char> = "I was home. Was it fine".chars().collect();
+        assert_eq!(super::widened_insertion(&chars, 6, 12, "I "), "home. I ");
+    }
+
     use super::*;
+
+    /// "nam" got a spelling AND a capitalization lint ("Nam"); both were
+    /// drawn and the blue one covered the red. One word, one issue: spelling.
+    #[test]
+    fn a_misspelled_word_gets_only_the_spelling_issue() {
+        let text = "my nam is Sam";
+        let on_nam: Vec<String> = check(text, "", &["Gector".to_string()], "medium")
+            .into_iter()
+            .filter(|i| i.start == 3 && i.end == 6)
+            .map(|i| i.kind)
+            .collect();
+        assert_eq!(on_nam, vec!["Spelling".to_string()]);
+    }
+
+    /// The dropped twin's case fix must survive: "paypal" used to offer only
+    /// papal/papa/pascal once the Capitalization twin ("PayPal") was dropped.
+    #[test]
+    fn a_dropped_case_fix_becomes_the_second_suggestion() {
+        let text = "send it by paypal or nyc mail";
+        let issues = check(text, "", &["Gector".to_string()], "medium");
+        let on = |w: &str| {
+            let start = text.find(w).unwrap();
+            issues.iter().filter(|i| i.start == start).map(|i| (i.kind.clone(), i.suggestions.clone())).collect::<Vec<_>>()
+        };
+        let paypal = on("paypal");
+        assert_eq!(paypal.len(), 1, "{paypal:?}");
+        assert_eq!(paypal[0].0, "Spelling");
+        assert_eq!(paypal[0].1.get(1).map(String::as_str), Some("PayPal"), "{paypal:?}");
+        assert!(paypal[0].1.len() <= 3);
+        assert!(on("nyc")[0].1.contains(&"NYC".to_string()), "{:?}", on("nyc"));
+    }
+
+    /// A sentence-start "Recieve" is not a dictionary word, so it must not
+    /// be offered as a fix for "recieve".
+    #[test]
+    fn a_capitalized_misspelling_is_not_offered() {
+        let issues = check("recieve it", "", &["Gector".to_string()], "medium");
+        let s = &issues.iter().find(|i| i.start == 0 && i.kind == "Spelling").unwrap().suggestions;
+        assert!(!s.contains(&"Recieve".to_string()), "{s:?}");
+        assert_eq!(s[0], "receive");
+    }
+
+    /// Blast-radius probe: raw Harper lints (before the spelling dedupe) on
+    /// words likely to get two lints on one span. Prints each pair the
+    /// dedupe drops, with both suggestion lists.
+    #[test]
+    #[ignore]
+    fn probe_same_span_pairs() {
+        let (dict, mut linter) = build_linter("", &[]);
+        let samples = [
+            "my nam is sam", "i use an iphone and youtube daily", "see you on monday in january",
+            "she speaks english and french", "teh cat", "recieve the paypal invoice from github",
+            "i live in london near the thames", "ive got a macbook and an ipad", "dont do it",
+            "its a nice day in paris", "my freind from nyc texted", "we use javascript and typescript",
+            "ok so wifi is down", "he said im fine", "the usa and uk", "visit ebay or linkedin",
+            "the cia and fbi", "mr smith and dr jones", "tuesday wedensday", "a ai model",
+        ];
+        let mut dropped = 0;
+        for text in samples {
+            let doc = Document::new_plain_english(text, &*dict);
+            let lints = linter.lint(&doc);
+            for s in lints.iter().filter(|l| format!("{:?}", l.lint_kind) == "Spelling") {
+                for o in lints.iter().filter(|l| l.span == s.span && format!("{:?}", l.lint_kind) != "Spelling") {
+                    dropped += 1;
+                    let w: String = text.chars().skip(s.span.start).take(s.span.end - s.span.start).collect();
+                    let sug = |l: &harper_core::linting::Lint| format!("{:?}", l.suggestions.iter().take(3).collect::<Vec<_>>());
+                    println!("{w:?}: KEEP Spelling {}  |  DROP {:?} {}", sug(s), o.lint_kind, sug(o));
+                }
+            }
+        }
+        println!("pairs dropped: {dropped}");
+        for text in samples {
+            for i in check(text, "", &["Gector".to_string()], "medium").into_iter().filter(|i| i.kind == "Spelling") {
+                let w: String = text.chars().skip(i.start).take(i.end - i.start).collect();
+                println!("AFTER {w:?} -> {:?}", i.suggestions);
+            }
+        }
+    }
+
+    /// Prints each issue's word, kind and category for the WhatsApp sample.
+    /// Needs the GECToR model: `cargo test --no-default-features --lib
+    /// proofread::tests::live_kinds -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn live_kinds() {
+        for text in ["yo i yo nam is a hreo and to the heroen how are youo nice to meat you", "My nam is Sam."] {
+        for i in check(text, "", &[], "medium") {
+            let w: String = text.chars().skip(i.start).take(i.end - i.start).collect();
+            println!("{w:?} kind={} cat={:?} sugg={:?} msg={:?}", i.kind, crate::system::inline_types::Category::of(&i.kind), i.suggestions, i.message);
+        }
+        }
+    }
 
     #[test]
     fn skips_json_and_template_text() {

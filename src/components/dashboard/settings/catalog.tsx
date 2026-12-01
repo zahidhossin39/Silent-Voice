@@ -4,11 +4,11 @@
 // the control. The page only decides layout.
 import { useEffect, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
-import HotkeyRecorder from "../../shared/HotkeyRecorder";
+import { KeyChips } from "../../shared/HotkeyRecorder";
 import Select from "../../shared/Select";
 import { useSettingsStore } from "../../../stores/settingsStore";
 import { useModelStore } from "../../../stores/modelStore";
-import { LANGUAGES, TTS_MODELS, findSttModel, TTS_SAMPLE_TEXT, honorsLanguage } from "../../../services/catalog";
+import { LANGUAGES, TTS_MODELS, downloadedVoices, findSttModel, TTS_SAMPLE_TEXT, honorsLanguage } from "../../../services/catalog";
 import { copyDiagnostics, copyToClipboard, exportLogs, mcpServerPath, openLogsFolder, previewDictationSound, ttsSpeakText } from "../../../services/tauriBridge";
 import { AGENTS, agentSetup, type AgentId } from "../../../services/agentSetup";
 import { checkForUpdatesManual } from "../../../services/updater";
@@ -18,12 +18,11 @@ import { GhostButton, IconButton, Segmented, Slider, Toggle, inputCls } from "./
 import { ArrowIcon, PlayIcon, PlusIcon, XIcon } from "./icons";
 import { CoeditControl, GectorControl } from "./downloads";
 import { useHardwareInfo } from "../../../hooks/useHardwareInfo";
+import { activeCloudStt, cloudSttEnglishOnly } from "../../../services/cloudStt";
 
 export interface Ctx {
   s: Settings;
   set: (patch: Partial<Settings>) => void;
-  onHotkey: (accelerator: string) => void;
-  hotkeyError: string | null;
   devices: string[];
   gpuName: string | null;
   coeditReady: boolean;
@@ -58,14 +57,13 @@ const READ_ALOUD = "Read selected text aloud";
 export const SETTINGS: SettingDef[] = [
   // ── Dictation ────────────────────────────────────────────────────────────
   {
-    id: "hotkey",
+    id: "shortcuts",
     topic: "dictation",
     tier: "basic",
-    label: "Push-to-talk key",
-    info: "Hold this key anywhere in Windows, speak, then let go. Your words are typed wherever your cursor is. Pick a combination no other app uses.",
-    keywords: "hotkey shortcut keyboard global",
-    wide: true,
-    render: (c) => <HotkeyRecorder value={c.s.hotkey} onChange={c.onHotkey} error={c.hotkeyError} />,
+    label: "Keyboard shortcuts",
+    info: "Push-to-talk, hands-free recording, paste last dictation, read aloud and the underline keys now have their own page.",
+    keywords: "hotkey shortcut keyboard global push to talk paste last again double tap hands free lock toggle esc cancel",
+    render: (c) => <ShortcutsLink keys={c.s.hotkey} />,
   },
   {
     id: "mic",
@@ -101,25 +99,6 @@ export const SETTINGS: SettingDef[] = [
     info: "The model that turns your speech into text. Download, compare and switch models in Model Store.",
     keywords: "speech to text stt whisper parakeet moonshine model",
     render: (c) => <VoiceModelLink c={c} />,
-  },
-  {
-    id: "paste_last",
-    topic: "dictation",
-    tier: "advanced",
-    label: "Paste last dictation",
-    info: "Press this anywhere to paste your last dictation again, for when it landed in the wrong place.",
-    keywords: "hotkey shortcut paste again last repeat",
-    wide: true,
-    render: (c) => <HotkeyRecorder value={c.s.paste_last_hotkey} onChange={(v) => c.set({ paste_last_hotkey: v })} />,
-  },
-  {
-    id: "lock",
-    topic: "dictation",
-    tier: "advanced",
-    label: "Double-tap to keep recording",
-    info: "Tap the key twice quickly to record hands-free. Tap once more to stop and paste.",
-    keywords: "toggle hands free lock",
-    render: (c, label) => <Toggle label={label} checked={c.s.toggle_mode} onChange={(v) => c.set({ toggle_mode: v })} />,
   },
   {
     id: "noise",
@@ -209,13 +188,13 @@ export const SETTINGS: SettingDef[] = [
     render: (c) => <CloudSourceSelect c={c} />,
   },
 
-  // ── Writing help ─────────────────────────────────────────────────────────
+  // ── Grammar checker (underlines as you type) ────────────────────────────
   {
     id: "proofread",
-    topic: "writing",
+    topic: "grammar",
     tier: "basic",
     label: UNDERLINES,
-    info: "Underlines spelling and grammar mistakes in almost any Windows app, like a word processor does. Click an underline to see the fix. Runs on this PC, English only.",
+    info: "Underlines spelling and grammar mistakes in almost any app, like a word processor does. Click an underline to see the fix. Runs on this PC, English only.",
     keywords: "proofread spell check squiggle grammar inline",
     render: (c, label) => (
       <Toggle label={label} checked={c.s.inline_proofread} onChange={(v) => c.set({ inline_proofread: v })} />
@@ -223,7 +202,7 @@ export const SETTINGS: SettingDef[] = [
   },
   {
     id: "oxford",
-    topic: "writing",
+    topic: "grammar",
     tier: "advanced",
     label: "Suggest Oxford commas",
     info: 'Suggests a comma before "and" in lists, as in "apples, oranges, and bananas".',
@@ -241,7 +220,7 @@ export const SETTINGS: SettingDef[] = [
   },
   {
     id: "filler",
-    topic: "writing",
+    topic: "grammar",
     tier: "advanced",
     label: "Flag filler words",
     info: 'Underlines spoken fillers like "um" and "uh".',
@@ -259,8 +238,8 @@ export const SETTINGS: SettingDef[] = [
   },
   {
     id: "gector",
-    topic: "writing",
-    tier: "advanced",
+    topic: "grammar",
+    tier: "basic",
     label: "Smarter grammar checks",
     info: "A small model that reads the whole sentence to catch correctly spelled wrong words, like their/there or affect/effect. Basic underlines work without it. Balanced is 122 MB; Best quality is 512 MB.",
     keywords: "gector context grammar ai model download",
@@ -271,7 +250,7 @@ export const SETTINGS: SettingDef[] = [
   },
   {
     id: "gector-sens",
-    topic: "writing",
+    topic: "grammar",
     tier: "advanced",
     label: "How picky the grammar checks are",
     info: "Picky finds more mistakes but raises more false alarms. Relaxed only flags what it's sure about.",
@@ -294,8 +273,8 @@ export const SETTINGS: SettingDef[] = [
   },
   {
     id: "ignore",
-    topic: "writing",
-    tier: "advanced",
+    topic: "grammar",
+    tier: "basic",
     label: "Don't check these apps",
     info: 'App names separated by commas, for example "code, photoshop". No underlines are drawn in those apps.',
     keywords: "exclude ignore apps",
@@ -313,14 +292,29 @@ export const SETTINGS: SettingDef[] = [
       />
     ),
   },
+  // ── Writing help ─────────────────────────────────────────────────────────
   {
     id: "coedit",
     topic: "writing",
-    tier: "advanced",
+    tier: "basic",
     label: "Fix grammar before pasting",
     info: "A larger on-device model corrects your dictated text before it's pasted. Skipped when a writing style is active. Needs an 818 MB download.",
     keywords: "coedit grammar correct dictated",
     render: (c, label) => <CoeditControl c={c} label={label} />,
+  },
+  {
+    id: "rewrites",
+    topic: "grammar",
+    tier: "advanced",
+    label: "Suggest clearer wording",
+    info: "When you pause typing, the grammar model rereads each finished sentence and underlines wordy parts in purple with a clearer version. Uses a lot of CPU for a second or two per sentence.",
+    keywords: "clarity rewrite clearer wording concise coedit purple",
+    visible: (c) => c.s.inline_proofread && c.coeditReady,
+    requires: "coedit",
+    requiresLabel: "Fix grammar before pasting",
+    render: (c, label) => (
+      <Toggle label={label} checked={c.s.inline_rewrites} onChange={(v) => c.set({ inline_rewrites: v })} />
+    ),
   },
   {
     id: "profiles",
@@ -352,8 +346,7 @@ export const SETTINGS: SettingDef[] = [
     visible: ttsOn,
     requires: "tts",
     requiresLabel: READ_ALOUD,
-    wide: true,
-    render: (c) => <HotkeyRecorder value={c.s.tts_hotkey} onChange={(v) => c.set({ tts_hotkey: v })} />,
+    render: (c) => <ShortcutsLink keys={c.s.tts_hotkey} />,
   },
   {
     id: "tts-voice",
@@ -524,19 +517,22 @@ export const SETTINGS: SettingDef[] = [
 
 function LanguageControl({ c }: { c: Ctx }) {
   const model = findSttModel(c.s.active_stt_model, useModelStore((s) => s.downloaded));
+  // Cloud transcription takes the setting (auto = the model detects it) unless
+  // its model only knows English.
+  const cloud = activeCloudStt(useSettingsStore((s) => s.providers), c.s.stt_cloud_provider_id);
   // A model that ignores the language setting must not show a live picker —
   // that silent mismatch is what made Bangla come back as English.
-  if (!honorsLanguage(model))
+  if (cloud ? cloudSttEnglishOnly(cloud.stt_model) : !honorsLanguage(model))
     return (
       <span className="text-[13px] text-sv-muted">
-        {model?.multilingual ? "Detected automatically" : "English only (set by the voice model)"}
+        {!cloud && model?.multilingual ? "Detected automatically" : "English only (set by the voice model)"}
       </span>
     );
   return (
     <Select value={c.s.language} onChange={(v) => c.set({ language: v })} className="w-52 xl:w-60">
       {LANGUAGES.map((l) => (
         <option key={l.code} value={l.code}>
-          {l.name}
+          {cloud && l.code === "auto" ? "Auto-detect (any language)" : l.name}
         </option>
       ))}
     </Select>
@@ -545,8 +541,7 @@ function LanguageControl({ c }: { c: Ctx }) {
 
 function VoiceModelLink({ c }: { c: Ctx }) {
   const downloaded = useModelStore((s) => s.downloaded);
-  const providers = useSettingsStore((s) => s.providers);
-  const cloud = providers.find((p) => p.id === c.s.stt_cloud_provider_id);
+  const cloud = activeCloudStt(useSettingsStore((s) => s.providers), c.s.stt_cloud_provider_id);
   const model = findSttModel(c.s.active_stt_model, downloaded);
   const ready = !!model && downloaded.has(model.id);
   const name = cloud ? `Cloud · ${cloud.name}` : model ? model.label : "None chosen";
@@ -586,7 +581,7 @@ function CloudSourceSelect({ c }: { c: Ctx }) {
 
 function VoicePicker({ c }: { c: Ctx }) {
   const downloadedTts = useModelStore((s) => s.downloadedTts);
-  const voices = TTS_MODELS.filter((v) => downloadedTts.has(v.id));
+  const voices = downloadedVoices(downloadedTts);
   if (voices.length === 0)
     return (
       <Link to="/models" className="text-[13px] font-medium text-sv-accent hover:underline">
@@ -878,3 +873,18 @@ export const AUTOMATIC: { label: string; detail: string }[] = [
     detail: "Graphics card and grammar defaults are picked for your hardware when you first set up Silent Voice.",
   },
 ];
+
+// Shortcuts live on their own page; Settings shows the current key and a way there.
+function ShortcutsLink({ keys }: { keys: string }) {
+  return (
+    <Link
+      to="/shortcuts"
+      className="group inline-flex items-center gap-3 rounded-lg border border-sv-border px-3 py-1.5 transition hover:border-sv-accent/50"
+    >
+      <KeyChips value={keys} />
+      <span className="inline-flex items-center gap-1 text-xs font-medium text-sv-accent">
+        Change in Shortcuts <ArrowIcon />
+      </span>
+    </Link>
+  );
+}

@@ -245,6 +245,7 @@ export async function setBehavior(
   toggleMode: boolean,
   inputSensitivity: number,
   inlineProofread: boolean,
+  inlineRewrites: boolean,
   highPerformance: boolean,
   performanceThreads: number,
   proofreadDisabledRules: string[],
@@ -265,6 +266,7 @@ export async function setBehavior(
       toggleMode,
       inputSensitivity,
       inlineProofread,
+      inlineRewrites,
       highPerformance,
       performanceThreads,
       proofreadDisabledRules,
@@ -307,11 +309,49 @@ export async function openLogsFolder(): Promise<void> {
   await invoke("open_logs_folder").catch((e) => console.warn("open_logs_folder failed", e));
 }
 
+/** Open a web page in the default browser (https only). In the browser preview, a new tab. */
+export async function openUrl(url: string): Promise<void> {
+  if (!isTauri()) {
+    window.open(url, "_blank", "noopener,noreferrer");
+    return;
+  }
+  await invoke("open_url", { url }).catch((e) => console.warn("open_url failed", e));
+}
+
 // Manual record → transcribe (returns the text, does NOT paste). Used by the
 // onboarding self-test.
 export async function startRecording(device: string | null): Promise<void> {
   if (!isTauri()) return;
   await invoke<void>("start_recording", { device });
+}
+
+/** Catch the next key combination at the system level (keys other apps hold
+ *  still arrive). Resolves false where unavailable: read keys in the page. */
+/** Returns the capture id, or 0 when keys must be read from the page. */
+export async function startKeyCapture(): Promise<number> {
+  if (!isTauri()) return 0;
+  try {
+    return await invoke<number>("start_key_capture");
+  } catch {
+    return 0;
+  }
+}
+
+/** One line into the app log. Never pass user-typed or dictated text. */
+export async function logUi(scope: string, message: string): Promise<void> {
+  if (!isTauri()) return;
+  await invoke<void>("log_ui", { scope, message }).catch(() => {});
+}
+
+export async function stopKeyCapture(id: number): Promise<void> {
+  if (!isTauri() || !id) return;
+  await invoke<void>("stop_key_capture", { id }).catch(() => {});
+}
+
+/** Discard a recording started with startRecording; nothing is transcribed. */
+export async function cancelRecording(): Promise<void> {
+  if (!isTauri()) return;
+  await invoke<void>("cancel_recording");
 }
 
 export async function stopAndTranscribe(
@@ -389,22 +429,23 @@ export async function previewDictationSound(pack: string): Promise<void> {
   }
 }
 
+/** Rejects with a readable message when the key can't be registered; the
+ *  backend then keeps the previous key. */
 export async function setPasteLastHotkey(accelerator: string): Promise<void> {
   if (!isTauri()) return;
-  try {
-    await invoke<void>("set_paste_last_hotkey", { accelerator });
-  } catch (e) {
-    console.warn("set_paste_last_hotkey failed", e);
-  }
+  await invoke<void>("set_paste_last_hotkey", { accelerator });
 }
 
+/** The underline jump key (default Alt+Shift+G). Rejects when it can't be registered; the old key keeps working. */
+export async function setJumpHotkey(accelerator: string, enabled = true): Promise<void> {
+  if (!isTauri()) return;
+  await invoke<void>("set_jump_hotkey", { accelerator, enabled });
+}
+
+/** Rejects when the hotkey can't be registered; the voice is stored anyway. */
 export async function setTts(voiceId: string, hotkey: string, enabled: boolean): Promise<void> {
   if (!isTauri()) return;
-  try {
-    await invoke<void>("set_tts", { voiceId, hotkey, enabled });
-  } catch (e) {
-    console.warn("set_tts failed", e);
-  }
+  await invoke<void>("set_tts", { voiceId, hotkey, enabled });
 }
 
 export async function setPopupTheme(theme: string): Promise<void> {
@@ -463,9 +504,11 @@ export async function deleteTtsModel(voiceId: string): Promise<void> {
 
 
 /** Speak an explicit string with the active voice (Settings "Test voice"). */
-export async function ttsSpeakText(text: string): Promise<void> {
+/** Speak `text` once. `voiceId` picks the voice for this sample (Model Store
+ *  Preview); without it the active voice speaks. */
+export async function ttsSpeakText(text: string, voiceId?: string): Promise<void> {
   if (!isTauri()) return;
-  await invoke<void>("tts_speak_text", { text });
+  await invoke<void>("tts_speak_text", { text, voiceId: voiceId ?? null });
 }
 
 /** One spelling/grammar issue found by Harper. Offsets are CHAR indices
@@ -854,6 +897,8 @@ export interface Transcript {
   redo?: boolean;
   /** A meeting's AI-written Overview (Markdown). */
   summary?: string | null;
+  /** The AI agent (over MCP) that wrote the Overview, so it can be undone. */
+  summary_agent?: string | null;
   /** How many Others the user said were on the call; missing = the model guessed. */
   others?: number | null;
 }

@@ -1,14 +1,21 @@
 name: CI
 
-# Run continuous integration checks (frontend typecheck and Rust tests) on push to main or pull request targeting main.
+# Frontend typecheck + tests and the Rust unit tests, on every branch: work
+# branches can run 60+ commits before they reach main, and none of it was
+# checked while CI ran only for main.
 
 on:
   push:
-    branches:
-      - main
+    # Every branch; a branch filter also keeps release tags (v*) out, which
+    # release.yml builds on its own.
+    branches: ["**"]
   pull_request:
-    branches:
-      - main
+  workflow_dispatch:
+
+# A newer push to the same branch makes the older run pointless.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   ci:
@@ -22,6 +29,10 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
       - name: Install frontend deps
         run: npm ci
 
@@ -31,5 +42,8 @@ jobs:
       - name: Frontend tests
         run: npm test
 
+      # The same script as local runs: plain `cargo test` dies at start on
+      # Windows without a comctl32 v6 manifest next to the test exe.
       - name: Rust tests
-        run: cargo test --lib --manifest-path src-tauri/Cargo.toml
+        shell: powershell
+        run: .\scripts\rust-tests.ps1

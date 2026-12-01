@@ -8,6 +8,7 @@ pub mod mcp;
 mod models;
 mod onnx;
 mod proofread;
+mod rewrites;
 mod system;
 mod meeting_job;
 mod meeting_summary;
@@ -36,6 +37,10 @@ pub struct RuntimeConfig {
     pub hotkey: String,
     /// Pastes the last dictation again (Settings > Dictation > Advanced).
     pub paste_last_hotkey: String,
+    /// Opens the suggestion card on the next underline (Shortcuts page).
+    pub jump_hotkey: String,
+    /// The jump key is switched on (Shortcuts page toggle).
+    pub jump_enabled: bool,
     // When false, whisper.cpp gets `-ng` (force CPU). When true, the sidecar
     // uses its GPU backend if the bundled binary was built with one.
     pub use_gpu: bool,
@@ -73,6 +78,9 @@ pub struct RuntimeConfig {
     // Inline proofreading: squiggles under spelling/grammar errors in ANY
     // app's focused text field (system/inline_check.rs). English-only.
     pub inline_proofread: bool,
+    // Purple "clearer wording" underlines from CoEdIT on finished sentences
+    // (rewrites.rs). Heavy on CPU, so off by default; needs the CoEdIT model.
+    pub inline_rewrites: bool,
     pub coedit_enabled: bool,
     // Transcribe natural speech chunks in background while hotkey is held.
     pub chunk_on_silence: bool,
@@ -118,6 +126,26 @@ fn should_unload(idle_secs: Option<u64>, minutes: u32, recording: bool) -> bool 
     idle_secs.is_some_and(|s| s >= minutes as u64 * 60)
 }
 
+/// Run the keep-warm decode only while no transcription holds `gate` (the
+/// STT gate), and hold it until the decode ends. A sherpa recognizer takes
+/// one caller at a time; this decode used to run beside a meeting or file
+/// piece on the same recognizer. Busy means skip: that job keeps it warm.
+async fn warm_if_free(gate: &tokio::sync::Mutex<()>, warm: impl FnOnce() + Send + 'static) -> bool {
+    let Ok(_turn) = gate.try_lock() else { return false };
+    let _ = tokio::task::spawn_blocking(warm).await;
+    true
+}
+
+/// Set when the startup preload waited 30 s for settings that never came.
+static STARTUP_GAVE_UP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether a settings push should warm the speech model. The first push is
+/// startup's to warm, unless startup already gave up waiting for it; later
+/// pushes warm only when the model settings changed.
+fn preload_on_push(first_push: bool, startup_gave_up: bool, changed: bool) -> bool {
+    if first_push { startup_gave_up } else { changed }
+}
+
 /// One per-app profile rule, fully resolved by the frontend.
 #[derive(Deserialize, Clone, Default)]
 pub struct AppProfile {
@@ -137,6 +165,8 @@ impl Default for RuntimeConfig {
             audio_device: None,
             hotkey: "Ctrl+Shift+Space".into(),
             paste_last_hotkey: "Alt+Shift+Z".into(),
+            jump_hotkey: "Alt+Shift+G".into(),
+            jump_enabled: true,
             use_gpu: false,
             vocabulary: String::new(),
             use_vocabulary: true,
@@ -155,6 +185,7 @@ impl Default for RuntimeConfig {
             toggle_mode: true,
             input_sensitivity: 50,
             inline_proofread: false,
+            inline_rewrites: false,
             coedit_enabled: false,
             chunk_on_silence: true,
             high_performance: false,
@@ -221,12 +252,10 @@ pub struct AppState {
     pub pill_activity_gen: AtomicU64,
     /// Double-tap hotkey lock state.
     pub tap: Mutex<TapState>,
-    /// Exe basename of the app focused when recording started (per-app profiles).
+    /// Exe basename of the app focused when the key went down. Only read when
+    /// that recording stops, into its own `Target` (see hotkey.rs): the next
+    /// press overwrites this, so a dictation still processing must not read it.
     pub active_app: Mutex<String>,
-    /// Raw HWND (as isize) of the window focused when recording started, so the
-    /// paste path can refuse to type into a different window if focus was
-    /// stolen mid-processing. 0 = unknown.
-    pub target_hwnd: std::sync::atomic::AtomicIsize,
     /// Read-aloud playback state (see system/tts.rs).
     pub tts: system::tts::TtsState,
     pub download_cancels: Mutex<std::collections::HashMap<String, Arc<downloader::DownloadStopFlag>>>,
@@ -279,8 +308,9 @@ pub async fn run_local_llm(
     llm::openai::chat(&llm::llama::base_url(), "", model_id, system_prompt, text).await
 }
 
-/// Taken to start the local model and, for short dictation calls, to use it.
-static LOCAL_LLM_TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+/// Taken to start the local model and, for short calls (dictation AI, Qwen3-ASR), to use it.
+/// Lock order: `stt_gate` first, then this; nothing holding this may wait on `stt_gate`.
+pub(crate) static LOCAL_LLM_TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// Start the bundled llama-server with `model_id` unless it already runs it.
 pub async fn ensure_local_llm(app: &AppHandle, model_id: &str) -> Result<(), String> {
@@ -334,8 +364,21 @@ async fn recommend_device_defaults() -> hardware::DeviceRecommendation {
 /// One pasteable blob of app + system info and the tail of the log, so a
 /// non-technical user reporting a problem can share everything at once.
 #[tauri::command]
-fn copy_diagnostics(state: State<AppState>) -> String {
-    format!("{}--- recent log ---\n{}\n", diagnostics_header(&state), crate::logging::recent(400))
+async fn copy_diagnostics(app: AppHandle) -> String {
+    blocking(move || {
+        let state = app.state::<AppState>();
+        format!("{}--- recent log ---\n{}\n", diagnostics_header(&state), crate::logging::recent(400))
+    })
+    .await
+}
+
+/// Run file/audio/hardware work on the blocking pool. A plain sync command
+/// runs on the main thread and freezes every window, and an async one that
+/// blocks holds up a tokio worker other tasks need (review #42).
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+    // A JoinError only comes from a panic (which aborts the app) or a
+    // cancelled runtime, so there is no result to recover.
+    tauri::async_runtime::spawn_blocking(f).await.expect("blocking task ended")
 }
 
 /// Save diagnostics + the whole log to Downloads and show the file.
@@ -349,6 +392,23 @@ async fn export_logs(state: State<'_, AppState>) -> Result<String, String> {
 #[tauri::command]
 fn open_logs_folder() {
     crate::logging::reveal(&crate::logging::logs_folder());
+}
+
+/// Open a web page in the default browser (a provider's API-key page).
+/// https only, and no spaces or quotes, so nothing but a URL reaches the OS.
+#[tauri::command]
+fn open_url(url: String) -> Result<(), String> {
+    if !url.starts_with("https://") || url.chars().any(|c| c.is_whitespace() || c == '"' || c == '\'') {
+        return Err("Only https links can be opened.".into());
+    }
+    // rundll32 instead of `cmd /c start`: cmd would treat & in a URL as a command separator.
+    #[cfg(windows)]
+    let r = std::process::Command::new("rundll32").args(["url.dll,FileProtocolHandler", &url]).spawn();
+    #[cfg(target_os = "macos")]
+    let r = std::process::Command::new("open").arg(&url).spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let r = std::process::Command::new("xdg-open").arg(&url).spawn();
+    r.map(|_| ()).map_err(|e| format!("Could not open the browser: {e}"))
 }
 
 fn diagnostics_header(state: &AppState) -> String {
@@ -472,7 +532,8 @@ fn update_runtime_config(
     drop(cfg);
     // Startup has its own preload; after that, rebuild the model as soon as the
     // user stops typing, so the next dictation doesn't wait ~10 s for it.
-    if state.config_pushed.swap(true, std::sync::atomic::Ordering::Relaxed) && changed {
+    let first_push = !state.config_pushed.swap(true, std::sync::atomic::Ordering::Relaxed);
+    if preload_on_push(first_push, STARTUP_GAVE_UP.load(std::sync::atomic::Ordering::Relaxed), changed) {
         static GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let gen = GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         tauri::async_runtime::spawn(async move {
@@ -501,6 +562,7 @@ fn set_behavior(
     toggle_mode: bool,
     input_sensitivity: u32,
     inline_proofread: bool,
+    inline_rewrites: bool,
     high_performance: bool,
     performance_threads: u32,
     proofread_disabled_rules: Vec<String>,
@@ -519,6 +581,7 @@ fn set_behavior(
     cfg.toggle_mode = toggle_mode;
     cfg.input_sensitivity = input_sensitivity.min(100);
     cfg.inline_proofread = inline_proofread;
+    cfg.inline_rewrites = inline_rewrites;
     cfg.high_performance = high_performance;
     cfg.performance_threads = performance_threads;
     cfg.model_unload_minutes = model_unload_minutes;
@@ -601,7 +664,12 @@ fn get_autostart() -> bool {
 /// Apply an inline-proofread suggestion the macOS popup is offering.
 /// Returns false when the text moved under us, in which case nothing is written.
 #[tauri::command]
-fn inline_fix(start: usize, end: usize, expected: String, replacement: String) -> bool {
+async fn inline_fix(start: usize, end: usize, expected: String, replacement: String) -> bool {
+    // Linux waits up to 1.5 s for the watcher to apply it.
+    blocking(move || inline_fix_now(start, end, expected, replacement)).await
+}
+
+fn inline_fix_now(start: usize, end: usize, expected: String, replacement: String) -> bool {
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
         system::inline_unix::apply_pending_fix(start, end, &expected, &replacement)
@@ -625,21 +693,83 @@ fn open_accessibility_settings() {
 
 #[tauri::command]
 fn set_hotkey(app: AppHandle, state: State<AppState>, accelerator: String) -> Result<(), String> {
-    // Unregister the previous shortcut, then register the new one.
-    let prev = {
-        let cfg = state.config.lock().map_err(|e| e.to_string())?;
-        cfg.hotkey.clone()
-    };
-    if let Ok(s) = Shortcut::from_str(&prev) {
-        let _ = app.global_shortcut().unregister(s);
-    }
+    // Register the new key BEFORE dropping the old one: if the new key is
+    // taken, the old one must keep working (dictation would be dead otherwise).
+    let prev = state.config.lock().map_err(|e| e.to_string())?.hotkey.clone();
     let shortcut = Shortcut::from_str(&accelerator)
-        .map_err(|_| format!("invalid hotkey: {accelerator}"))?;
-    app.global_shortcut()
-        .register(shortcut)
-        .map_err(|e| e.to_string())?;
+        .map_err(|_| format!("'{accelerator}' isn't a key combination Silent Voice can use."))?;
+    let gs = app.global_shortcut();
+    if prev == accelerator && gs.is_registered(shortcut) {
+        return Ok(()); // startup sync / same key picked again
+    }
+    if let Err(e) = gs.register(shortcut) {
+        crate::logging::log_error("hotkey", &format!("could not register '{accelerator}': {e}"));
+        let keep = if prev == accelerator { String::new() } else { format!(" Still using {prev}.") };
+        return Err(format!("{accelerator} is already used by Windows or another app.{keep}"));
+    }
+    if prev != accelerator {
+        if let Ok(s) = Shortcut::from_str(&prev) {
+            let _ = gs.unregister(s);
+        }
+    }
     state.config.lock().map_err(|e| e.to_string())?.hotkey = accelerator;
     Ok(())
+}
+
+/// The Shortcuts page is picking a key: Silent Voice's own global shortcuts
+/// report themselves (`shortcut://captured`) instead of acting. Returns the
+/// capture id for `stop_key_capture`.
+#[tauri::command]
+fn start_key_capture(app: AppHandle) -> u32 {
+    crate::system::key_capture::start(app)
+}
+
+/// A line from the page for the log (e.g. why a new shortcut was refused).
+/// Never pass user text here: logs are shared in bug reports.
+#[tauri::command]
+fn log_ui(scope: String, message: String) {
+    let scope: String = scope.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_').take(24).collect();
+    let message: String = message.chars().take(300).collect();
+    crate::logging::log_info(&format!("ui/{scope}"), &message);
+}
+
+/// The global shortcut whose key-down the Shortcuts picker took; its key-up
+/// must be ignored too (a release without a press would confuse push-to-talk).
+static PICKER_HELD: Mutex<Option<u32>> = Mutex::new(None);
+
+fn picker_took(app: &AppHandle, shortcut: &Shortcut, state: ShortcutState) -> bool {
+    let mut held = PICKER_HELD.lock().unwrap_or_else(|e| e.into_inner());
+    if let ShortcutState::Released = state {
+        if *held == Some(shortcut.id()) {
+            *held = None;
+            return true;
+        }
+        return false;
+    }
+    if !crate::system::key_capture::active() {
+        return false;
+    }
+    // Report the key by the name the page uses (the saved setting string).
+    let name = app.try_state::<AppState>().and_then(|s| {
+        let c = s.config.lock().ok()?;
+        let found = [&c.hotkey, &c.paste_last_hotkey, &c.tts_hotkey, &c.jump_hotkey]
+            .into_iter()
+            .filter(|h| *h != &c.jump_hotkey || c.jump_enabled)
+            .find(|h| Shortcut::from_str(h).map_or(false, |s| s == *shortcut))
+            .cloned();
+        found
+    });
+    let Some(name) = name else { return false }; // e.g. Esc-to-cancel: not a pickable key
+    if crate::system::key_capture::intercept(&name) {
+        *held = Some(shortcut.id());
+        return true;
+    }
+    false
+}
+
+#[tauri::command]
+fn stop_key_capture(id: u32) {
+    crate::system::key_capture::stop(id);
 }
 
 #[tauri::command]
@@ -669,6 +799,51 @@ fn set_paste_last_hotkey(app: AppHandle, state: State<AppState>, accelerator: St
         return Err(format!("Could not use '{accelerator}' ({e}) — keeping '{prev}'."));
     }
     state.config.lock().map_err(|e| e.to_string())?.paste_last_hotkey = accelerator;
+    Ok(())
+}
+
+/// Change the "jump to the next mistake" key. Same rule as push-to-talk: the
+/// new key is registered before the old one is dropped, so a refused key
+/// leaves the old one working.
+#[tauri::command]
+fn set_jump_hotkey(app: AppHandle, state: State<AppState>, accelerator: String, enabled: bool) -> Result<(), String> {
+    let (prev, was_enabled) = {
+        let c = state.config.lock().map_err(|e| e.to_string())?;
+        (c.jump_hotkey.clone(), c.jump_enabled)
+    };
+    let new = Shortcut::from_str(&accelerator)
+        .map_err(|_| format!("'{accelerator}' isn't a key combination Silent Voice can use."))?;
+    let gs = app.global_shortcut();
+    // Switched off: let go of the key entirely, so other apps can use it.
+    if !enabled {
+        for k in [&prev, &accelerator] {
+            if let Ok(s) = Shortcut::from_str(k) {
+                if gs.is_registered(s) {
+                    let _ = gs.unregister(s);
+                }
+            }
+        }
+        let mut c = state.config.lock().map_err(|e| e.to_string())?;
+        c.jump_hotkey = accelerator;
+        c.jump_enabled = false;
+        return Ok(());
+    }
+    if prev == accelerator && was_enabled && gs.is_registered(new) {
+        return Ok(());
+    }
+    if let Err(e) = gs.register(new) {
+        crate::logging::log_error("hotkey", &format!("could not register jump key '{accelerator}': {e}"));
+        let keep = if prev == accelerator || !was_enabled { String::new() } else { format!(" Still using {prev}.") };
+        return Err(format!("{accelerator} is already used by Windows or another app.{keep}"));
+    }
+    if prev != accelerator {
+        if let Ok(s) = Shortcut::from_str(&prev) {
+            let _ = gs.unregister(s);
+        }
+    }
+    let mut c = state.config.lock().map_err(|e| e.to_string())?;
+    c.jump_hotkey = accelerator;
+    c.jump_enabled = true;
     Ok(())
 }
 
@@ -743,8 +918,8 @@ fn tts_resume(app: AppHandle) {
 }
 
 #[tauri::command]
-fn tts_speak_text(app: AppHandle, text: String) {
-    system::tts::speak_text(&app, text);
+fn tts_speak_text(app: AppHandle, text: String, voice_id: Option<String>) {
+    system::tts::speak_text(&app, text, voice_id);
 }
 
 #[tauri::command]
@@ -900,8 +1075,21 @@ async fn download_llm_model(
 }
 
 #[tauri::command]
-async fn delete_llm_model(model_id: String) -> Result<(), String> {
+async fn delete_llm_model(app: AppHandle, model_id: String) -> Result<(), String> {
+    let _turn = release_local_model(&app, &model_id).await;
     downloader::delete_llm_model(&model_id)
+}
+
+/// Wait for any local-model call to finish, then stop llama-server if it has
+/// `model_id` open, so its file can be deleted (review #39). The caller keeps
+/// the returned turn until the file is gone: let go earlier, and a waiting
+/// call could start the server on the same file again and lock it.
+async fn release_local_model(app: &AppHandle, model_id: &str) -> tokio::sync::MutexGuard<'static, ()> {
+    let turn = LOCAL_LLM_TURN.lock().await;
+    if let Ok(mut server) = app.state::<AppState>().llama.lock() {
+        server.release(model_id);
+    }
+    turn
 }
 
 /// Run a downloaded local model through the bundled llama.cpp engine. Used by
@@ -965,7 +1153,14 @@ async fn download_stt_archive(
 }
 
 #[tauri::command]
-async fn delete_model(model_id: String) -> Result<(), String> {
+async fn delete_model(app: AppHandle, model_id: String) -> Result<(), String> {
+    // Qwen3-ASR runs in llama-server too. Other speech models don't, so they
+    // skip the wait for the local-model turn (a model load can take minutes).
+    let _turn = if registry::stt_engine(&model_id) == registry::SttEngine::LlamaAsr {
+        Some(release_local_model(&app, &model_id).await)
+    } else {
+        None
+    };
     downloader::delete_model(&model_id)
 }
 
@@ -1072,24 +1267,24 @@ fn meeting_set_people(app: AppHandle, id: i64, others: Option<u32>) -> Result<()
 
 /// Ids of the meetings that mention `query`, newest first.
 #[tauri::command]
-fn meetings_search(query: String) -> Vec<i64> {
-    transcripts::search(&query)
+async fn meetings_search(query: String) -> Vec<i64> {
+    blocking(move || transcripts::search(&query)).await
 }
 
 /// A stretch of one meeting track, or both mixed (no speaker), as WAV bytes (an ArrayBuffer in the page).
 #[tauri::command]
-fn meeting_audio_clip(id: i64, speaker: Option<transcripts::Speaker>, start_ms: u64, end_ms: u64) -> Result<tauri::ipc::Response, String> {
-    transcripts::audio_clip(id, speaker, start_ms, end_ms).map(tauri::ipc::Response::new)
+async fn meeting_audio_clip(id: i64, speaker: Option<transcripts::Speaker>, start_ms: u64, end_ms: u64) -> Result<tauri::ipc::Response, String> {
+    blocking(move || transcripts::audio_clip(id, speaker, start_ms, end_ms).map(tauri::ipc::Response::new)).await
 }
 
 #[tauri::command]
-fn transcripts_list() -> Vec<transcripts::Transcript> {
-    transcripts::list()
+async fn transcripts_list() -> Vec<transcripts::Transcript> {
+    blocking(transcripts::list).await
 }
 
 #[tauri::command]
-fn transcript_get(id: i64) -> Result<transcripts::Transcript, String> {
-    transcripts::load(id)
+async fn transcript_get(id: i64) -> Result<transcripts::Transcript, String> {
+    blocking(move || transcripts::load(id)).await
 }
 
 #[tauri::command]
@@ -1149,6 +1344,7 @@ async fn meeting_summarize(
     transcribe_job::unless_running(id, BUSY, || {
         let mut t = transcripts::load(id)?;
         t.summary = Some(summary);
+        t.summary_agent = None;
         transcripts::save(&t)?;
         Ok(t)
     })
@@ -1328,6 +1524,13 @@ fn start_recording(state: State<AppState>, device: Option<String>) -> Result<(),
     }
     *slot = Some(Recorder::start(device)?);
     Ok(())
+}
+
+/// Throw away a recording started with `start_recording` (onboarding's mic
+/// test when the user skips setup). Same path as Esc during a dictation.
+#[tauri::command]
+fn cancel_recording(app: AppHandle) {
+    crate::system::hotkey::cancel_capture(&app);
 }
 
 #[tauri::command]
@@ -1583,6 +1786,11 @@ pub fn run() {
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, shortcut, event| {
+                    // The Shortcuts page is picking a key: report ours to it
+                    // instead of acting (and ignore that key's release).
+                    if picker_took(app, shortcut, event.state()) {
+                        return;
+                    }
                     // Route between the dictation hotkey and the read-aloud
                     // (TTS) hotkey — both are registered globally.
                     let tts_hotkey = app
@@ -1596,9 +1804,18 @@ pub fn run() {
                         .try_state::<AppState>()
                         .and_then(|s| s.config.lock().ok().map(|c| c.paste_last_hotkey.clone()))
                         .unwrap_or_default();
+                    let jump = app
+                        .try_state::<AppState>()
+                        .and_then(|s| s.config.lock().ok().map(|c| c.jump_hotkey.clone()))
+                        .unwrap_or_default();
                     if Shortcut::from_str(&paste_last).map_or(false, |s| s == *shortcut) {
                         if let ShortcutState::Pressed = event.state() {
                             hotkey::paste_last();
+                        }
+                    } else if Shortcut::from_str(&jump).map_or(false, |s| s == *shortcut) {
+                        #[cfg(windows)]
+                        if let ShortcutState::Pressed = event.state() {
+                            system::squiggle::request_jump();
                         }
                     } else if hotkey::is_cancel_key(app, shortcut) {
                         if let ShortcutState::Pressed = event.state() {
@@ -1734,6 +1951,8 @@ pub fn run() {
             if let Ok(s) = Shortcut::from_str(&defaults.paste_last_hotkey) {
                 let _ = app.global_shortcut().register(s);
             }
+            // The underline jump key is registered by the page's settings sync,
+            // and only while inline proofreading is on (review #32).
             if defaults.tts_enabled {
                 if let Ok(shortcut) = Shortcut::from_str(&defaults.tts_hotkey) {
                     let _ = app.global_shortcut().register(shortcut);
@@ -1788,7 +2007,17 @@ pub fn run() {
                         break;
                     }
                 }
-                let _ = transcription::whisper::preload(&handle_stt).await;
+                let pushed = || handle_stt.state::<AppState>().config_pushed.load(std::sync::atomic::Ordering::Relaxed);
+                if !pushed() {
+                    // No settings yet: warming the built-in default (base.en, often
+                    // never downloaded) helps nobody. Hand the preload to the first
+                    // settings push, and re-check in case it landed just now.
+                    STARTUP_GAVE_UP.store(true, std::sync::atomic::Ordering::Relaxed);
+                    crate::logging::log_info("stt", "startup preload: no settings after 30 s; the first settings push will preload");
+                }
+                if pushed() {
+                    let _ = transcription::whisper::preload(&handle_stt).await;
+                }
                 loop {
                     tokio::time::sleep(std::time::Duration::from_secs(30)).await;
                     let state = handle_stt.state::<AppState>();
@@ -1818,7 +2047,7 @@ pub fn run() {
                                 .ok()
                                 .and_then(|s| s.as_ref().map(|(_, e)| e.clone()));
                             if let Some(engine) = engine {
-                                let _ = tokio::task::spawn_blocking(move || {
+                                warm_if_free(&state.stt_gate, move || {
                                     let _ = engine.transcribe(&[0.0f32; 1600]);
                                 })
                                 .await;
@@ -1869,6 +2098,7 @@ pub fn run() {
             copy_diagnostics,
             export_logs,
             open_logs_folder,
+            open_url,
             list_input_devices,
             start_mic_probe,
             stop_mic_probe,
@@ -1886,6 +2116,7 @@ pub fn run() {
             inline_fix,
             set_hotkey,
             set_paste_last_hotkey,
+            set_jump_hotkey,
             preview_dictation_sound,
             set_tts,
             tts_read_selection,
@@ -1921,6 +2152,10 @@ pub fn run() {
             copy_audio_file,
             prune_audio_clips,
             start_recording,
+            cancel_recording,
+            start_key_capture,
+            stop_key_capture,
+            log_ui,
             stop_and_transcribe,
             copy_to_clipboard,
             quit_app,
@@ -1965,9 +2200,40 @@ pub fn run() {
         });
 }
 
+/// Commands that read every transcript, decode audio, or scan the hardware.
+/// A plain sync command runs on the main thread and freezes every window
+/// while it works (review #42), so each is async and runs through `blocking`.
+#[cfg(test)]
+const SLOW_COMMANDS: [&str; 6] = ["inline_fix", "copy_diagnostics", "meetings_search", "meeting_audio_clip", "transcripts_list", "transcript_get"];
+
+#[cfg(test)]
+mod slow_command_tests {
+    #[test]
+    fn slow_commands_stay_off_the_main_thread() {
+        let src = include_str!("lib.rs").replace("\r\n", "\n");
+        for name in super::SLOW_COMMANDS {
+            let at = src.find(&format!("fn {name}(")).unwrap_or_else(|| panic!("{name} not found"));
+            // Just this function: up to its closing brace at the start of a line.
+            let body = &src[at..at + src[at..].find("\n}\n").unwrap_or(src.len() - at)];
+            let ok = src[..at].ends_with("async ") && body.contains("blocking(");
+            assert!(ok, "{name} must be an async fn that runs its work through blocking()");
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::should_unload;
+    use super::{preload_on_push, should_unload, warm_if_free};
+
+    // Review #51: settings that arrived after the 30 s startup wait were never
+    // preloaded (startup had warmed the never-downloaded default instead).
+    #[test]
+    fn late_settings_still_get_preloaded() {
+        assert!(preload_on_push(true, true, false), "first push after startup gave up");
+        assert!(!preload_on_push(true, false, true), "first push while startup still waits: startup warms it");
+        assert!(preload_on_push(false, false, true), "a later change rebuilds the model");
+        assert!(!preload_on_push(false, true, false), "a later push with no model change does nothing");
+    }
 
     #[test]
     fn window_fits_small_screens_and_caps_on_big_ones() {
@@ -2018,5 +2284,29 @@ mod tests {
         // Exactly at, and past, the threshold.
         assert!(should_unload(Some(300), 5, false));
         assert!(should_unload(Some(7_200), 60, false));
+    }
+
+    // The keep-warm decode ran on the recognizer while a meeting or file
+    // piece was decoding on it; sherpa takes one caller at a time.
+    #[tokio::test]
+    async fn keep_warm_never_decodes_beside_a_transcription() {
+        use std::sync::{atomic::{AtomicBool, Ordering}, Arc};
+        let gate = Arc::new(tokio::sync::Mutex::new(()));
+
+        // A piece is decoding: the warm-up is skipped.
+        let piece = gate.lock().await;
+        let ran = Arc::new(AtomicBool::new(false));
+        let r = ran.clone();
+        assert!(!warm_if_free(&gate, move || r.store(true, Ordering::SeqCst)).await);
+        assert!(!ran.load(Ordering::SeqCst));
+        drop(piece);
+
+        // Free: it runs, and a piece arriving meanwhile has to wait for it.
+        let g = gate.clone();
+        let piece_could_start = Arc::new(AtomicBool::new(true));
+        let p = piece_could_start.clone();
+        assert!(warm_if_free(&gate, move || p.store(g.try_lock().is_ok(), Ordering::SeqCst)).await);
+        assert!(!piece_could_start.load(Ordering::SeqCst), "a piece got the recognizer during the warm-up");
+        assert!(gate.try_lock().is_ok(), "released afterwards");
     }
 }

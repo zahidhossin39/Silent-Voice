@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import ProviderLogo from "../../shared/ProviderLogo";
 import type { ApiProvider } from "../../../types";
+import { openUrl } from "../../../services/tauriBridge";
 import {
   Btn,
   Icon,
@@ -190,7 +191,20 @@ function Card({ p, api, onRemove }: { p: ApiProvider; api: ProvidersApi; onRemov
 
       <div className="grid gap-3 px-5 pt-4 md:grid-cols-2">
         <div>
-          <div className="mb-1.5 text-xs font-medium text-sv-muted">API key</div>
+          <div className="mb-1.5 flex items-center justify-between gap-2">
+            <span className="text-xs font-medium text-sv-muted">API key</span>
+            {preset?.keyUrl && (
+              <button
+                onClick={() => void openUrl(preset.keyUrl!)}
+                title={`Opens ${new URL(preset.keyUrl).host} in your browser`}
+                aria-label={`Get your ${p.name} API key (opens in your browser)`}
+                className="inline-flex items-center gap-1 rounded text-xs font-medium text-sv-accent hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sv-accent"
+              >
+                Get a key
+                <Icon.external className="h-3 w-3" />
+              </button>
+            )}
+          </div>
           <KeyInput p={p} api={api} />
         </div>
         <div>

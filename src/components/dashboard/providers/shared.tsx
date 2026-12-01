@@ -15,6 +15,8 @@ export interface Preset {
   base_url: string;
   model: string;
   sttModel?: string;
+  /** The provider's page where you create an API key. */
+  keyUrl?: string;
   note?: string;
   blurb: string;
 }
@@ -22,6 +24,7 @@ export interface Preset {
 export const PRESETS: Preset[] = [
   {
     name: "Anthropic (Claude)",
+    keyUrl: "https://platform.claude.com/settings/keys",
     base_url: "https://api.anthropic.com/v1",
     model: "",
     blurb: "Claude models",
@@ -29,21 +32,22 @@ export const PRESETS: Preset[] = [
   },
   {
     name: "Google (Gemini)",
+    keyUrl: "https://aistudio.google.com/app/apikey",
     base_url: "https://generativelanguage.googleapis.com/v1beta/openai",
     model: "",
     blurb: "Gemini models",
     note: "Uses Google's OpenAI-compatible layer for chat. Its transcribe model doesn't answer through it; for speech-to-text use Groq or OpenRouter.",
   },
-  { name: "OpenAI", base_url: "https://api.openai.com/v1", model: "gpt-4o-mini", sttModel: "whisper-1", blurb: "GPT models and Whisper" },
-  { name: "OpenRouter", base_url: "https://openrouter.ai/api/v1", model: "anthropic/claude-sonnet-4-6", sttModel: "openai/whisper-large-v3-turbo", blurb: "Hundreds of models with one key" },
-  { name: "xAI (Grok)", base_url: "https://api.x.ai/v1", model: "", blurb: "Grok models" },
-  { name: "DeepSeek", base_url: "https://api.deepseek.com/v1", model: "deepseek-chat", blurb: "DeepSeek chat and reasoning" },
-  { name: "Mistral AI", base_url: "https://api.mistral.ai/v1", model: "", blurb: "Mistral models" },
-  { name: "Groq", base_url: "https://api.groq.com/openai/v1", model: "openai/gpt-oss-120b", sttModel: "whisper-large-v3-turbo", blurb: "Very fast open models and Whisper" },
-  { name: "Perplexity", base_url: "https://api.perplexity.ai", model: "", blurb: "Search-backed models" },
-  { name: "Together", base_url: "https://api.together.xyz/v1", model: "meta-llama/Llama-3.3-70B-Instruct-Turbo", blurb: "Open models" },
-  { name: "Fireworks AI", base_url: "https://api.fireworks.ai/inference/v1", model: "", blurb: "Open models" },
-  { name: "DeepInfra", base_url: "https://api.deepinfra.com/v1/openai", model: "", blurb: "Open models" },
+  { name: "OpenAI", keyUrl: "https://platform.openai.com/api-keys", base_url: "https://api.openai.com/v1", model: "gpt-4o-mini", sttModel: "whisper-1", blurb: "GPT models and Whisper" },
+  { name: "OpenRouter", keyUrl: "https://openrouter.ai/settings/keys", base_url: "https://openrouter.ai/api/v1", model: "anthropic/claude-sonnet-4-6", sttModel: "openai/whisper-large-v3-turbo", blurb: "Hundreds of models with one key" },
+  { name: "xAI (Grok)", keyUrl: "https://console.x.ai/team/default/api-keys", base_url: "https://api.x.ai/v1", model: "", blurb: "Grok models" },
+  { name: "DeepSeek", keyUrl: "https://platform.deepseek.com/api_keys", base_url: "https://api.deepseek.com/v1", model: "deepseek-chat", blurb: "DeepSeek chat and reasoning" },
+  { name: "Mistral AI", keyUrl: "https://console.mistral.ai/api-keys", base_url: "https://api.mistral.ai/v1", model: "", blurb: "Mistral models" },
+  { name: "Groq", keyUrl: "https://console.groq.com/keys", base_url: "https://api.groq.com/openai/v1", model: "openai/gpt-oss-120b", sttModel: "whisper-large-v3-turbo", blurb: "Very fast open models and Whisper" },
+  { name: "Perplexity", keyUrl: "https://www.perplexity.ai/account/api/keys", base_url: "https://api.perplexity.ai", model: "", blurb: "Search-backed models" },
+  { name: "Together", keyUrl: "https://api.together.ai/settings/api-keys", base_url: "https://api.together.xyz/v1", model: "meta-llama/Llama-3.3-70B-Instruct-Turbo", blurb: "Open models" },
+  { name: "Fireworks AI", keyUrl: "https://app.fireworks.ai/settings/users/api-keys", base_url: "https://api.fireworks.ai/inference/v1", model: "", blurb: "Open models" },
+  { name: "DeepInfra", keyUrl: "https://deepinfra.com/dash/api_keys", base_url: "https://api.deepinfra.com/v1/openai", model: "", blurb: "Open models" },
   {
     name: "Custom",
     base_url: "",
@@ -291,6 +295,7 @@ export function ModelPicker({
       e.preventDefault();
       pick(rows[active]);
     } else if (e.key === "Escape" && !inline) {
+      e.preventDefault(); // closes only this list, not a dialog around it
       setOpen(false);
     }
   };
@@ -549,4 +554,5 @@ export const Icon = {
   eyeOff: svg(<path d="M3 3l18 18M10.6 5.6A9.7 9.7 0 0 1 12 5.5C18 5.5 21.5 12 21.5 12a17 17 0 0 1-3 3.8M6.6 6.6C3.9 8.3 2.5 12 2.5 12S6 18.5 12 18.5a9 9 0 0 0 4.4-1.1M9.9 9.9a2.75 2.75 0 0 0 4.2 4.2" />),
   trash: svg(<path d="M4.5 7h15M9.5 7V4.5h5V7M6.5 7l.8 12.5h9.4L17.5 7" />),
   bolt: svg(<path d="M13 3 5 13.5h6L10 21l8-10.5h-6L13 3Z" />),
+  external: svg(<path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5" />),
 };

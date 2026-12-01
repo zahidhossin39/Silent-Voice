@@ -150,3 +150,13 @@ export function HistoryIcon({ className }: IconProps) {
     </svg>
   );
 }
+
+export function KeyboardIcon({ className }: IconProps) {
+  // A keyboard: rows of keys and a space bar.
+  return (
+    <svg {...base} className={className}>
+      <rect x="2.5" y="6" width="19" height="12" rx="2" />
+      <path d="M6 9.5h.01M9.5 9.5h.01M13 9.5h.01M16.5 9.5h.01M6 12.5h.01M9.5 12.5h.01M13 12.5h.01M16.5 12.5h.01M8 15.5h8" />
+    </svg>
+  );
+}

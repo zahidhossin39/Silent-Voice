@@ -162,10 +162,34 @@ fn append_message(t: &str) -> String {
     }
 }
 
-static CACHE: OnceLock<std::sync::Mutex<HashMap<String, Vec<GectorEdit>>>> = OnceLock::new();
+/// Checked sentences, keyed by sensitivity too (a new setting must re-check),
+/// dropping the oldest when full instead of wiping everything at once.
+struct EditCache {
+    map: HashMap<(String, String), Vec<GectorEdit>>,
+    order: std::collections::VecDeque<(String, String)>,
+}
 
-fn get_cache() -> &'static std::sync::Mutex<HashMap<String, Vec<GectorEdit>>> {
-    CACHE.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+const CACHE_CAP: usize = 256;
+
+impl EditCache {
+    fn get(&self, sensitivity: &str, sentence: &str) -> Option<&Vec<GectorEdit>> {
+        self.map.get(&(sensitivity.to_string(), sentence.to_string()))
+    }
+    fn insert(&mut self, sensitivity: &str, sentence: String, edits: Vec<GectorEdit>) {
+        let key = (sensitivity.to_string(), sentence);
+        if self.map.insert(key.clone(), edits).is_none() {
+            self.order.push_back(key);
+            while self.order.len() > CACHE_CAP {
+                if let Some(old) = self.order.pop_front() { self.map.remove(&old); }
+            }
+        }
+    }
+}
+
+static CACHE: OnceLock<std::sync::Mutex<EditCache>> = OnceLock::new();
+
+fn get_cache() -> &'static std::sync::Mutex<EditCache> {
+    CACHE.get_or_init(|| std::sync::Mutex::new(EditCache { map: HashMap::new(), order: Default::default() }))
 }
 
 /// The tokenizers crate reports BYTE offsets into the encoded string, while
@@ -198,7 +222,15 @@ fn is_agreement_blocked(word: &str) -> bool {
     word.chars().count() < 3 || BLOCK.contains(&word.to_lowercase().as_str())
 }
 
+#[cfg(test)]
 pub fn check(text: &str, sensitivity: &str) -> Vec<GectorEdit> {
+    check_cancellable(text, sensitivity, &|| false).unwrap_or_default()
+}
+
+/// Like `check`, but asks `cancel` before each uncached sentence and returns
+/// None as soon as it says yes: a newer keystroke made this text stale, so the
+/// rest of the model passes would be wasted work.
+pub fn check_cancellable(text: &str, sensitivity: &str, cancel: &dyn Fn() -> bool) -> Option<Vec<GectorEdit>> {
     let (label_thresh, gate_thresh) = match sensitivity {
         "relaxed" => (0.60, 0.60),
         "aggressive" => (0.30, 0.40),
@@ -209,7 +241,7 @@ pub fn check(text: &str, sensitivity: &str) -> Vec<GectorEdit> {
     let gector = {
         let mut slot = match GECTOR.lock() {
             Ok(s) => s,
-            Err(_) => return edits,
+            Err(_) => return Some(edits),
         };
         if slot.is_none() {
             *slot = init_gector().map(Arc::new);
@@ -218,7 +250,7 @@ pub fn check(text: &str, sensitivity: &str) -> Vec<GectorEdit> {
     };
 
     let Some(g) = gector else {
-        return edits;
+        return Some(edits);
     };
     if let Ok(mut t) = LAST_USED.lock() {
         *t = Some(Instant::now());
@@ -258,7 +290,7 @@ pub fn check(text: &str, sensitivity: &str) -> Vec<GectorEdit> {
 
         {
             let cache = get_cache().lock().unwrap();
-            if let Some(cached_edits) = cache.get(&sentence_text) {
+            if let Some(cached_edits) = cache.get(sensitivity, &sentence_text) {
                 for mut edit in cached_edits.clone() {
                     edit.start += s_start;
                     edit.end += s_start;
@@ -268,6 +300,9 @@ pub fn check(text: &str, sensitivity: &str) -> Vec<GectorEdit> {
             }
         }
 
+        if cancel() {
+            return None;
+        }
         let encoded_text = format!("$START {}", sentence_text);
 
         let encoding = match g.tokenizer.encode(encoded_text.clone(), true) {
@@ -410,7 +445,7 @@ pub fn check(text: &str, sensitivity: &str) -> Vec<GectorEdit> {
                     }
                 }
                 if max_incorrect < gate_thresh {
-                    get_cache().lock().map(|mut c| c.insert(sentence_text.clone(), Vec::new())).ok();
+                    get_cache().lock().map(|mut c| c.insert(sensitivity, sentence_text.clone(), Vec::new())).ok();
                     continue;
                 }
             }
@@ -608,11 +643,7 @@ pub fn check(text: &str, sensitivity: &str) -> Vec<GectorEdit> {
         }
 
         {
-            let mut cache = get_cache().lock().unwrap();
-            if cache.len() >= 256 {
-                cache.clear();
-            }
-            cache.insert(sentence_text, sentence_edits.clone());
+            get_cache().lock().unwrap().insert(sensitivity, sentence_text, sentence_edits.clone());
         }
 
         for mut edit in sentence_edits {
@@ -621,7 +652,7 @@ pub fn check(text: &str, sensitivity: &str) -> Vec<GectorEdit> {
             edits.push(edit);
         }
     }
-    edits
+    Some(edits)
 }
 
 #[cfg(test)]
@@ -677,6 +708,32 @@ mod tests {
             "agreement garbage returned: {:?}",
             edits2.iter().map(|e| (&e.tag, &e.replacement)).collect::<Vec<_>>()
         );
+    }
+
+    fn edit(repl: &str) -> GectorEdit {
+        GectorEdit { start: 0, end: 1, replacement: repl.into(), tag: String::new(), message: String::new() }
+    }
+
+    // Review #28: a sensitivity change must not reuse the old result.
+    #[test]
+    fn a_new_sensitivity_misses_the_cache() {
+        let mut c = EditCache { map: HashMap::new(), order: Default::default() };
+        c.insert("balanced", "I has a cat.".into(), vec![edit("have")]);
+        assert!(c.get("balanced", "I has a cat.").is_some());
+        assert!(c.get("relaxed", "I has a cat.").is_none());
+    }
+
+    // Review #29: a full cache drops only its oldest sentence.
+    #[test]
+    fn a_full_cache_drops_only_the_oldest() {
+        let mut c = EditCache { map: HashMap::new(), order: Default::default() };
+        for n in 0..=CACHE_CAP {
+            c.insert("balanced", format!("sentence {n}."), Vec::new());
+        }
+        assert!(c.get("balanced", "sentence 0.").is_none());
+        assert!(c.get("balanced", "sentence 1.").is_some());
+        assert!(c.get("balanced", &format!("sentence {CACHE_CAP}.")).is_some());
+        assert_eq!(c.map.len(), CACHE_CAP);
     }
 
     #[test]

@@ -2,6 +2,7 @@ import { useState, useEffect, useMemo, useRef } from "react";
 import { Link } from "react-router-dom";
 import ProviderLogo from "../../shared/ProviderLogo";
 import ConfirmDialog from "../../shared/ConfirmDialog";
+import { hfDownloadedId, hfRepoPrefix } from "./ids";
 import Select from "../../shared/Select";
 import { useHardwareInfo } from "../../../hooks/useHardwareInfo";
 import { LLM_MODELS, retiredLlmModels } from "../../../services/catalog";
@@ -604,6 +605,8 @@ function SttRow({
 
   const selectStt = (id: string) =>
     setSettings({ active_stt_model: id, stt_cloud_provider_id: null });
+  // No voice model: dictation then says to pick one instead of recording.
+  const unselectStt = () => setSettings({ active_stt_model: "" });
 
   const level = fitForRamGb(model.ram_mb / 1024, hardware);
   const downloadedSet = useModelStore((s) => s.downloaded);
@@ -733,7 +736,11 @@ function SttRow({
               </div>
             ) : downloaded ? (
               <div className="flex items-center gap-2">
-                {!isActive && (
+                {isActive ? (
+                  <button onClick={unselectStt} title="Stop using this model for dictation" className={ROW_ACTION_PRIMARY}>
+                    Unselect
+                  </button>
+                ) : (
                   <button onClick={() => selectStt(model.id)} className={ROW_ACTION_PRIMARY}>
                     Select
                   </button>
@@ -763,23 +770,83 @@ function SttRow({
         }}
         onCancel={() => setFitCheck(null)}
       />
-      <ConfirmDialog
+      <RemoveModelDialog
         open={confirmRemove}
-        title="Remove this model?"
-        message={
-          <>
-            This deletes <span className="text-sv-text">{model.label}</span> ({formatMB(model.size_mb)}) from
-            disk. You can download it again later.
-          </>
-        }
-        confirmLabel="Remove"
-        onConfirm={() => {
-          remove(model.id);
-          setConfirmRemove(false);
+        name={model.label}
+        size={formatMB(model.size_mb)}
+        inUse={isActive ? STT_IN_USE : null}
+        onRemove={async () => {
+          await remove(model.id);
+          if (isActive) unselectStt();
         }}
-        onCancel={() => setConfirmRemove(false)}
+        onClose={() => setConfirmRemove(false)}
       />
     </div>
+  );
+}
+
+// The catalog's own models: a Hugging Face file with the same stem is not one of them.
+const CATALOG_STT_IDS = new Set(STT_MODELS.map((m) => m.id));
+const CATALOG_LLM_IDS = new Set(LLM_MODELS.map((m) => m.id));
+
+const STT_IN_USE = "This is your voice model. Dictation stops until you pick another one.";
+
+function llmInUseNote(modes: { model_source: string; model_id: string }[], id: string): string | null {
+  const n = modes.filter((m) => m.model_source === "local" && m.model_id === id).length;
+  if (n === 0) return null;
+  return `${n} ${n === 1 ? "style uses" : "styles use"} it. They'll paste your words without AI until you pick another model.`;
+}
+
+/** Confirm, then delete. Warns when the model is in use, and stays open with
+ *  the reason if the delete fails, instead of closing as if it worked
+ *  (review #39). */
+function RemoveModelDialog({
+  open,
+  name,
+  size,
+  inUse,
+  onRemove,
+  onClose,
+}: {
+  open: boolean;
+  name: string;
+  size?: string;
+  inUse: string | null;
+  onRemove: () => Promise<void>;
+  onClose: () => void;
+}) {
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    if (open) setError(null);
+  }, [open]);
+  return (
+    <ConfirmDialog
+      open={open}
+      title="Remove this model?"
+      message={
+        <>
+          This deletes <span className="text-sv-text">{name}</span>
+          {size ? ` (${size})` : ""} from disk. You can download it again later.
+          {inUse && <span className="mt-2 block text-sv-warn">{inUse}</span>}
+          {error && <span className="mt-2 block text-sv-bad">Couldn't remove it: {error}</span>}
+        </>
+      }
+      confirmLabel={busy ? "Removing…" : "Remove"}
+      onConfirm={async () => {
+        if (busy) return;
+        setBusy(true);
+        try {
+          await onRemove();
+          onClose();
+        } catch (e) {
+          setError(String(e));
+        } finally {
+          setBusy(false);
+        }
+      }}
+      onCancel={onClose}
+    />
   );
 }
 
@@ -976,21 +1043,12 @@ function LlmRow({
         }}
         onCancel={() => setFitCheck(null)}
       />
-      <ConfirmDialog
+      <RemoveModelDialog
         open={confirmRemove}
-        title="Remove this model?"
-        message={
-          <>
-            This deletes <span className="text-sv-text">{model.name}</span> from disk. You can
-            download it again later.
-          </>
-        }
-        confirmLabel="Remove"
-        onConfirm={() => {
-          remove(model.id);
-          setConfirmRemove(false);
-        }}
-        onCancel={() => setConfirmRemove(false)}
+        name={model.name}
+        inUse={llmInUseNote(modes, model.id)}
+        onRemove={() => remove(model.id)}
+        onClose={() => setConfirmRemove(false)}
       />
     </div>
   );
@@ -1028,13 +1086,15 @@ function HfRow({
   
   const searchId = (item.id.split("/").pop() || item.id).toLowerCase();
   const downloadedSet = track === "llm" ? downloadedLlm : downloadedStt;
-  const isDownloaded = Array.from(downloadedSet).some((id) => id.toLowerCase().includes(searchId));
+  // Downloads from this repo carry its prefix; older ones were a bare file stem.
+  const fromRepo = (id: string) => id.startsWith(hfRepoPrefix(item.id)) || id.toLowerCase().includes(searchId);
+  const isDownloaded = Array.from(downloadedSet).some(fromRepo);
 
   let inUse = false;
   if (track === "llm") {
-    inUse = modes.some((m) => m.model_source === "local" && m.model_id.toLowerCase().includes(searchId)) && isDownloaded;
+    inUse = modes.some((m) => m.model_source === "local" && fromRepo(m.model_id)) && isDownloaded;
   } else {
-    inUse = !usingCloudStt && Boolean(activeStt) && activeStt.toLowerCase().includes(searchId) && isDownloaded;
+    inUse = !usingCloudStt && Boolean(activeStt) && fromRepo(activeStt) && isDownloaded;
   }
 
   const fit = estimateFitFromParams(item.params_b, hardware, name);
@@ -1117,6 +1177,7 @@ function HfDetail({ details, hardware, track }: { details: HfModelDetails; hardw
   const [selectedIndex, setSelectedIndex] = useState(recommendedIndex >= 0 ? recommendedIndex : 0);
   const [fitCheck, setFitCheck] = useState<FitCheck | null>(null);
   const pendingDownload = useRef<(() => void) | null>(null);
+  const [removeTarget, setRemoveTarget] = useState<{ id: string; name: string; activeStt: boolean } | null>(null);
 
   const selectedFile = availableFiles[selectedIndex];
   
@@ -1138,17 +1199,10 @@ function HfDetail({ details, hardware, track }: { details: HfModelDetails; hardw
   const selectStt = (id: string) =>
     setSettings({ active_stt_model: id, stt_cloud_provider_id: null });
 
-  // Derive model ID for storing
-  const getModelId = (filename: string) => {
-    let base = filename;
-    if (base.includes('/')) {
-      base = base.split('/').pop() || base;
-    }
-    if (track === "stt") {
-      return base.replace(/^ggml-/i, "").replace(/\.bin$/i, "").toLowerCase();
-    }
-    return base.replace(/\.gguf$/i, "").toLowerCase();
-  };
+  const getModelId = (filename: string) =>
+    track === "stt"
+      ? hfDownloadedId(details.id, filename, track, downloadedStt, CATALOG_STT_IDS)
+      : hfDownloadedId(details.id, filename, track, downloadedLlm, CATALOG_LLM_IDS);
 
   const [readmeExpanded, setReadmeExpanded] = useState(false);
 
@@ -1220,8 +1274,8 @@ function HfDetail({ details, hardware, track }: { details: HfModelDetails; hardw
             const doDownload = () => {
               const modelUrl = `https://huggingface.co/${details.id}/resolve/main/${selectedFile.originalFile.name}?download=true`;
               if (track === "stt") {
-                const filename = selectedFile.originalFile.name.split('/').pop() || selectedFile.originalFile.name;
-                downloadCustomStt(mId, modelUrl, filename, selectedFile.size_bytes / (1024*1024));
+                // Saved as ggml-<id>.bin, the name the backend lists back as this id.
+                downloadCustomStt(mId, modelUrl, `ggml-${mId}.bin`, selectedFile.size_bytes / (1024*1024));
               } else {
                 const customLlm: LlmModel = {
                   id: mId,
@@ -1320,7 +1374,18 @@ function HfDetail({ details, hardware, track }: { details: HfModelDetails; hardw
                     <div className="flex flex-col items-end gap-1">
                       <div className="flex items-center gap-3">
                         {isActive ? (
-                          <span className="text-xs font-medium text-sv-good">In use</span>
+                          <>
+                            <span className="text-xs font-medium text-sv-good">In use</span>
+                            {track === "stt" && (
+                              <button
+                                onClick={() => setSettings({ active_stt_model: "" })}
+                                title="Stop using this model for dictation"
+                                className="rounded-lg border border-sv-border bg-sv-surface-2 px-3 py-1.5 text-xs font-medium text-sv-text transition-colors duration-75 hover:border-sv-accent hover:text-sv-accent"
+                              >
+                                Unselect
+                              </button>
+                            )}
+                          </>
                         ) : (
                           track === "stt" ? (
                             <button onClick={() => selectStt(mId)} className="rounded-lg border border-sv-border bg-sv-surface-2 px-3 py-1.5 text-xs font-medium text-sv-text transition-colors duration-75 hover:border-sv-accent hover:text-sv-accent">
@@ -1332,7 +1397,7 @@ function HfDetail({ details, hardware, track }: { details: HfModelDetails; hardw
                             </Link>
                           )
                         )}
-                        <button onClick={() => track === "stt" ? removeStt(mId) : removeLlm(mId)} className="rounded-lg border border-sv-border px-2.5 py-1.5 text-xs font-medium text-sv-muted transition-colors duration-75 hover:border-sv-bad/40 hover:bg-sv-bad/10 hover:text-sv-bad">
+                        <button onClick={() => setRemoveTarget({ id: mId, name: `${name} (${track === "stt" ? selectedFile.name.split('/').pop() : parseQuant(selectedFile.name)})`, activeStt: isActiveStt })} className="rounded-lg border border-sv-border px-2.5 py-1.5 text-xs font-medium text-sv-muted transition-colors duration-75 hover:border-sv-bad/40 hover:bg-sv-bad/10 hover:text-sv-bad">
                           Remove
                         </button>
                       </div>
@@ -1356,6 +1421,21 @@ function HfDetail({ details, hardware, track }: { details: HfModelDetails; hardw
           pendingDownload.current?.();
         }}
         onCancel={() => setFitCheck(null)}
+      />
+      <RemoveModelDialog
+        open={removeTarget !== null}
+        name={removeTarget?.name ?? ""}
+        inUse={!removeTarget ? null : track === "stt" ? (removeTarget.activeStt ? STT_IN_USE : null) : llmInUseNote(modes, removeTarget.id)}
+        onRemove={async () => {
+          if (!removeTarget) return;
+          if (track === "stt") {
+            await removeStt(removeTarget.id);
+            if (removeTarget.activeStt) setSettings({ active_stt_model: "" });
+          } else {
+            await removeLlm(removeTarget.id);
+          }
+        }}
+        onClose={() => setRemoveTarget(null)}
       />
 
       {details.readme && (

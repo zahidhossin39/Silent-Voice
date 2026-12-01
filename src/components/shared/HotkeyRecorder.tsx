@@ -78,7 +78,7 @@ function soloKeyWarning(accelerator: string): string | null {
 }
 
 // Render a hotkey string like "Ctrl+Shift+Space" as visual key chips.
-function KeyChips({ value }: { value: string }) {
+export function KeyChips({ value }: { value: string }) {
   const parts = (value || "").split("+");
   return (
     <div className="flex flex-wrap items-center gap-1">
@@ -101,9 +101,13 @@ interface Props {
   onChange: (accelerator: string) => void;
   error?: string | null;
   warning?: string | null;
+  // Push-to-talk suggestions; pass [] where they don't fit (other shortcuts).
+  presets?: string[];
 }
 
-export default function HotkeyRecorder({ value, onChange, error }: Props) {
+const PTT_PRESETS = ["Alt+Space", "F9", "PageUp", "Alt+C"];
+
+export default function HotkeyRecorder({ value, onChange, error, presets = PTT_PRESETS }: Props) {
   const warning = soloKeyWarning(value);
   const [recording, setRecording] = useState(false);
   const [preview, setPreview] = useState<string | null>(null);
@@ -169,7 +173,13 @@ export default function HotkeyRecorder({ value, onChange, error }: Props) {
       <div
         onClick={() => setRecording(true)}
         tabIndex={0}
-        onFocus={() => setRecording(true)}
+        // Enter/Space start recording; plain focus doesn't, so Tab passes through.
+        onKeyDown={(e) => {
+          if (!recording && (e.key === "Enter" || e.key === " ")) {
+            e.preventDefault();
+            setRecording(true);
+          }
+        }}
         role="button"
         aria-label="Click to record hotkey"
         className={`flex min-w-[196px] cursor-pointer items-center justify-between gap-2 rounded-lg border px-3 py-2 transition focus:outline-none ${
@@ -211,14 +221,10 @@ export default function HotkeyRecorder({ value, onChange, error }: Props) {
       {/* Quick-pick presets — F9 is a genuine single-key option (bare
           modifier keys like solo "Alt" can't be registered as global
           hotkeys — the OS-level API has no code path for that). */}
+      {presets.length > 0 && (
       <div className="flex flex-wrap items-center justify-start gap-1.5">
         <span className="mr-0.5 text-xs text-sv-muted">Quick picks</span>
-        {[
-          "Alt+Space",
-          "F9",
-          "PageUp",
-          "Alt+C",
-        ].map((preset) => (
+        {presets.map((preset) => (
           <button
             key={preset}
             onClick={() => onChange(preset)}
@@ -233,6 +239,7 @@ export default function HotkeyRecorder({ value, onChange, error }: Props) {
           </button>
         ))}
       </div>
+      )}
     </div>
   );
 }

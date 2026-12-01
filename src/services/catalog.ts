@@ -708,6 +708,25 @@ export const TTS_MODELS: TtsModel[] = [
   // sentence). Do not re-add it without solving that.
 ];
 
+/** Every downloaded voice for a picker: catalog voices, then voices from the
+ *  Hugging Face store (not in TTS_MODELS), named from their Piper id. */
+export function downloadedVoices(downloaded: Set<string>): Pick<TtsModel, "id" | "label" | "voices">[] {
+  const known = TTS_MODELS.filter((v) => downloaded.has(v.id));
+  const extra = [...downloaded]
+    .filter((id) => !TTS_MODELS.some((v) => v.id === id))
+    .sort()
+    .map((id) => ({ id, label: piperVoiceLabel(id) }));
+  return [...known, ...extra];
+}
+
+/** "de_DE-thorsten-high" → "Thorsten (de_DE, high)"; other ids stay as they are. */
+export function piperVoiceLabel(id: string): string {
+  const m = /^([a-z]{2,3}_[A-Z]{2})-(.+)-(x_low|low|medium|high)$/.exec(id);
+  if (!m) return id;
+  const name = m[2].replace(/[_-]/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+  return `${name} (${m[1]}, ${m[3].replace("_", " ")})`;
+}
+
 // Language-appropriate "Play sample" sentences for the Settings test button —
 // a voice model can only pronounce its own language's script; feeding the
 // English sample to e.g. a Bangla voice produces pure gibberish.

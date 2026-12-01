@@ -253,6 +253,15 @@ pub fn sherpa_stt_installed(model_id: &str) -> bool {
     }
 }
 
+/// True if `model_id` is downloaded, whatever its engine (Whisper `.bin`, a
+/// sherpa directory, or a llama-server speech model).
+pub fn stt_installed(model_id: &str) -> bool {
+    match stt_engine(model_id) {
+        SttEngine::Whisper => model_path(model_id).exists(),
+        _ => sherpa_stt_installed(model_id),
+    }
+}
+
 /// List downloaded STT model ids — flat Whisper `ggml-*.bin` files plus
 /// extracted sherpa model directories (Moonshine, SenseVoice).
 pub fn list_downloaded() -> Vec<String> {

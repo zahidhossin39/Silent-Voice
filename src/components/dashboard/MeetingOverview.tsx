@@ -19,13 +19,13 @@ export interface Choice extends SummaryWith {
 }
 
 /** Cloud providers set up for AI, then the local models on this PC. */
-function useChoices(models: Record<string, string>): Choice[] {
+function useChoices(models: Record<string, string>): { choices: Choice[]; localLoaded: boolean } {
   const providers = useSettingsStore((s) => s.providers);
-  const [local, setLocal] = useState<string[]>([]);
+  const [local, setLocal] = useState<string[] | null>(null);
   useEffect(() => {
     listDownloadedLlm().then(setLocal);
   }, []);
-  return useMemo(
+  const choices = useMemo(
     () => [
       ...providers
         .filter((p) => p.uses.includes("llm") && p.base_url)
@@ -42,7 +42,7 @@ function useChoices(models: Record<string, string>): Choice[] {
           api_key: p.api_key,
           };
         }),
-      ...local.map((id) => ({
+      ...(local ?? []).map((id) => ({
         key: `local:${id}`,
         id,
         label: LLM_MODELS.find((m) => m.id === id)?.name ?? id,
@@ -55,32 +55,47 @@ function useChoices(models: Record<string, string>): Choice[] {
     ],
     [providers, local, models]
   );
+  return { choices, localLoaded: local !== null };
+}
+
+/** The saved summary pick, or the first choice when none was ever made. A pick
+ *  that no longer exists (model deleted, provider removed) is `missing`: never
+ *  swap in another model, which could send the meeting to a cloud service. */
+export function resolveSummaryChoice(choices: Choice[], key: string, localLoaded: boolean): { chosen?: Choice; missing: boolean } {
+  if (!key) return { chosen: choices[0], missing: false };
+  const found = choices.find((c) => c.key === key);
+  if (found) return { chosen: found, missing: false };
+  // The local list loads async: a local pick isn't missing until it has loaded.
+  return { chosen: undefined, missing: !(key.startsWith("local:") && !localLoaded) };
 }
 
 /** The summary model the user picked in Notetaker settings, shared by the settings panel and the Overview. */
 export function useSummaryChoice() {
   const [nt, setNt] = useNotetakerSettings();
   const models = nt.summary_models;
-  const choices = useChoices(models);
+  const { choices, localLoaded } = useChoices(models);
   const providerApi = useProviders();
   const key = nt.summary_with;
-  const chosen: Choice | undefined = choices.find((c) => c.key === key) ?? choices[0];
+  const { chosen, missing } = resolveSummaryChoice(choices, key, localLoaded);
 
   const pick = (k: string) => setNt({ summary_with: k });
   const pickModel = (providerId: string, model: string) => setNt({ summary_models: { ...models, [providerId]: model } });
   const provider = chosen?.source === "api" ? providerApi.providers.find((p) => p.id === chosen.id) : undefined;
-  return { choices, chosen, pick, pickModel, provider, providerApi };
+  return { choices, chosen, missing, pick, pickModel, provider, providerApi };
 }
 
 export type SummaryChoice = ReturnType<typeof useSummaryChoice>;
 
 /** The summary model fields in Notetaker settings. */
 export function SummarySettings({ s }: { s: SummaryChoice }) {
-  if (!s.chosen) return <p className="text-xs text-sv-muted">Add a cloud provider in Cloud providers, or download a model in the Model Store.</p>;
+  if (!s.choices.length) return <p className="text-xs text-sv-muted">Add a cloud provider in Cloud providers, or download a model in the Model Store.</p>;
   return (
     <div className="flex flex-col gap-2">
+      {s.missing && (
+        <p role="alert" className="text-xs text-sv-warn">The summary model you picked was removed. Choose another.</p>
+      )}
       <Picker choices={s.choices} chosen={s.chosen} disabled={false} onPick={s.pick} action="Summarize with" />
-      {s.provider && (
+      {s.provider && s.chosen && (
         <ModelPicker p={s.provider} api={s.providerApi} value={s.chosen.model} onPick={(m) => s.pickModel(s.provider!.id, m)} />
       )}
     </div>
@@ -207,7 +222,7 @@ export function Picker({
   localTitle = "On this PC · offline, slower",
 }: {
   choices: Choice[];
-  chosen: Choice;
+  chosen?: Choice;
   disabled: boolean;
   onPick: (key: string) => void;
   /** "Summarize with", for the button's accessible name. */
@@ -247,14 +262,14 @@ export function Picker({
         disabled={disabled}
         aria-haspopup="listbox"
         aria-expanded={open}
-        aria-label={`${action} ${chosen.label}`}
+        aria-label={`${action} ${chosen?.label ?? "(none chosen)"}`}
         onClick={() => setOpen((o) => !o)}
         className="flex h-10 w-full min-w-0 items-center gap-2 rounded-lg border border-sv-border bg-sv-bg px-2 text-left transition hover:border-sv-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sv-accent disabled:opacity-60"
       >
-        <Logo c={chosen} size={22} />
+        {chosen && <Logo c={chosen} size={22} />}
         <span className="min-w-0 flex-1 truncate text-sm">
-          <span className="text-sv-text">{chosen.label}</span>
-          {chosen.source === "local" && chosen.detail && <span className="text-sv-muted"> · {chosen.detail}</span>}
+          <span className={chosen ? "text-sv-text" : "text-sv-muted"}>{chosen?.label ?? "Choose a model"}</span>
+          {chosen?.source === "local" && chosen.detail && <span className="text-sv-muted"> · {chosen.detail}</span>}
         </span>
         <Icon.chevron className={`h-4 w-4 shrink-0 text-sv-muted transition ${open ? "rotate-180" : ""}`} />
       </button>
@@ -272,7 +287,7 @@ export function Picker({
                 <button
                   key={c.key}
                   role="option"
-                  aria-selected={c.key === chosen.key}
+                  aria-selected={c.key === chosen?.key}
                   onClick={() => {
                     onPick(c.key);
                     setOpen(false);
@@ -284,7 +299,7 @@ export function Picker({
                     <span className="block truncate text-sm text-sv-text">{c.label}</span>
                     {c.detail && <span className="block truncate text-xs text-sv-muted">{c.detail}</span>}
                   </span>
-                  {c.key === chosen.key && <Icon.check className="h-4 w-4 shrink-0 text-sv-accent" />}
+                  {c.key === chosen?.key && <Icon.check className="h-4 w-4 shrink-0 text-sv-accent" />}
                 </button>
               ))}
             </div>

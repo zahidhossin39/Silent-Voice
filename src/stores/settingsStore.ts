@@ -100,6 +100,7 @@ export const DEFAULT_SETTINGS: Settings = {
   input_sensitivity: 50,
   inline_proofread: INLINE_PROOFREAD_DEFAULT,
   coedit_enabled: false,
+  inline_rewrites: false,
   chunk_on_silence: true,
   proofread_disabled_rules: [],
   gector_sensitivity: "balanced",
@@ -109,6 +110,8 @@ export const DEFAULT_SETTINGS: Settings = {
   dictation_sound: "chorus",
   active_tts_voice: null,
   paste_last_hotkey: "Alt+Shift+Z",
+  jump_hotkey: "Alt+Shift+G",
+  jump_enabled: true,
   tts_hotkey: "Ctrl+Alt+S",
   tts_enabled: true,
   onboarded: false,
@@ -242,8 +245,14 @@ export const useSettingsStore = create<SettingsState>()(
             p.id === id ? { ...p, ...patch } : p
           ),
         })),
+      // Dictation set to transcribe with this provider goes back to this PC:
+      // a dangling id must never keep sending audio to a deleted provider.
       deleteProvider: (id) =>
-        set((s) => ({ providers: s.providers.filter((p) => p.id !== id) })),
+        set((s) => ({
+          providers: s.providers.filter((p) => p.id !== id),
+          settings:
+            s.settings.stt_cloud_provider_id === id ? { ...s.settings, stt_cloud_provider_id: null } : s.settings,
+        })),
       addSnippet: () =>
         set((s) => ({
           snippets: [
@@ -315,6 +324,9 @@ export const useSettingsStore = create<SettingsState>()(
         }
         if (!isValidAccelerator(mergedSettings.paste_last_hotkey)) {
           mergedSettings.paste_last_hotkey = DEFAULT_SETTINGS.paste_last_hotkey;
+        }
+        if (!isValidAccelerator(mergedSettings.jump_hotkey)) {
+          mergedSettings.jump_hotkey = DEFAULT_SETTINGS.jump_hotkey;
         }
         if (!isValidAccelerator(mergedSettings.tts_hotkey)) {
           mergedSettings.tts_hotkey = DEFAULT_SETTINGS.tts_hotkey;
