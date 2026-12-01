@@ -342,6 +342,34 @@ fn synthesize(voice: &Voice, text: &str, wav: &std::path::Path, num_threads: i32
     Ok(())
 }
 
+/// Fold the commands pressed during synthesis: None if any was Stop, else
+/// whether playback starts paused (the last Pause/Resume wins).
+fn after_synthesis(cmds: Vec<TtsCmd>) -> Option<bool> {
+    let mut paused = false;
+    for cmd in cmds {
+        match cmd {
+            TtsCmd::Stop => return None,
+            TtsCmd::Pause => paused = true,
+            TtsCmd::Resume => paused = false,
+        }
+    }
+    Some(paused)
+}
+
+#[cfg(test)]
+mod synthesis_cmd_tests {
+    use super::{after_synthesis, TtsCmd};
+
+    // Review #53: a Pause (or a Stop queued behind it) pressed during synthesis was dropped.
+    #[test]
+    fn commands_pressed_while_synthesizing_are_all_kept() {
+        assert_eq!(after_synthesis(vec![TtsCmd::Pause]), Some(true));
+        assert_eq!(after_synthesis(vec![TtsCmd::Pause, TtsCmd::Stop]), None);
+        assert_eq!(after_synthesis(vec![TtsCmd::Pause, TtsCmd::Resume]), Some(false));
+        assert_eq!(after_synthesis(vec![]), Some(false));
+    }
+}
+
 fn synth_and_play(
     app: &AppHandle,
     voice: &Voice,
@@ -362,12 +390,21 @@ fn synth_and_play(
 
     synthesize(voice, text, &wav, threads)?;
 
-    // Cancelled while synthesizing?
-    if matches!(rx.try_recv(), Ok(TtsCmd::Stop) | Err(TryRecvError::Disconnected)) {
-        return Ok(());
+    // Every Pause/Resume/Stop pressed while synthesizing, in order (reading
+    // only the first used to drop a Pause, or a Stop queued behind it).
+    let mut queued = Vec::new();
+    loop {
+        match rx.try_recv() {
+            Ok(cmd) => queued.push(cmd),
+            Err(TryRecvError::Empty) => break,
+            Err(TryRecvError::Disconnected) => return Ok(()),
+        }
     }
+    let Some(start_paused) = after_synthesis(queued) else {
+        return Ok(()); // stopped while synthesizing
+    };
 
-    let _ = app.emit("tts://state", "speaking");
+    let _ = app.emit("tts://state", if start_paused { "paused" } else { "speaking" });
 
     let (_stream, handle) =
         rodio::OutputStream::try_default().map_err(|e| format!("no audio output: {e}"))?;
@@ -376,6 +413,9 @@ fn synth_and_play(
     let source =
         rodio::Decoder::new(std::io::BufReader::new(file)).map_err(|e| e.to_string())?;
     sink.append(source);
+    if start_paused {
+        sink.pause();
+    }
 
     loop {
         match rx.try_recv() {
