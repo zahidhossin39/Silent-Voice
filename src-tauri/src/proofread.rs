@@ -149,6 +149,14 @@ pub struct ProofIssue {
 /// Check `text`, treating each word of `vocabulary` (comma/newline separated)
 /// as correctly spelled. `disabled_rules` holds Harper rule ids the user
 /// turned off in Settings (unknown ids are ignored by Harper).
+/// An insertion at `at` shown as a fix on the word starting at `from`: keep
+/// everything in between ("home. " + "I " → "home. I "), not just the word.
+fn widened_insertion(chars: &[char], from: usize, at: usize, insert: &str) -> String {
+    let mut s: String = chars[from..at].iter().collect();
+    s.push_str(insert);
+    s
+}
+
 pub fn check(text: &str, vocabulary: &str, disabled_rules: &[String], gector_sensitivity: &str) -> Vec<ProofIssue> {
     check_timed(text, vocabulary, disabled_rules, gector_sensitivity, &|| false)
         .map(|(issues, _)| issues)
@@ -305,8 +313,8 @@ pub fn check_timed(
             
             if start == end && edit.tag.starts_with("$APPEND_") {
                 if let Some(prev_w) = words.iter().rev().find(|w| w.end <= start) {
+                    suggestion = widened_insertion(&chars, prev_w.start, start, &suggestion);
                     start = prev_w.start;
-                    suggestion = format!("{}{}", prev_w.text, suggestion);
                 }
             }
 
@@ -364,6 +372,13 @@ pub fn check_timed(
 
 #[cfg(test)]
 mod tests {
+    // Review #26: "home. Was" used to become "homeI Was".
+    #[test]
+    fn an_insertion_after_punctuation_keeps_the_punctuation() {
+        let chars: Vec<char> = "I was home. Was it fine".chars().collect();
+        assert_eq!(super::widened_insertion(&chars, 6, 12, "I "), "home. I ");
+    }
+
     use super::*;
 
     /// "nam" got a spelling AND a capitalization lint ("Nam"); both were
