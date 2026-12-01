@@ -10,6 +10,10 @@
 # Builds into target/check with --no-default-features, the same as the dev app
 # features, so it never fights `npm run tauri:dev` for the build lock.
 param([string]$Filter = "", [Parameter(ValueFromRemainingArguments = $true)][string[]]$Rest = @())  # e.g. -- --ignored
+# Windows PowerShell turns a native tool's stderr (cargo's "Updating crates.io
+# index") into error records; under 'Stop', as GitHub Actions sets it, the
+# first one kills the run. Exit codes are checked by hand below.
+$ErrorActionPreference = 'Continue'
 $root = Split-Path $PSScriptRoot
 if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) { $env:PATH += ";$env:USERPROFILE\.cargo\bin" }
 $env:CARGO_TARGET_DIR = Join-Path $root "src-tauri\target\check"
