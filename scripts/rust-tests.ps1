@@ -34,5 +34,11 @@ if (-not $exe) { throw "cargo did not report a test executable" }
 '@ | Set-Content -Encoding utf8 "$exe.manifest"
 (Get-Item $exe).LastWriteTime = Get-Date
 
-if ($Filter) { & $exe $Filter @Rest } else { & $exe @Rest }
+if ($Filter) {
+    # A filter is a plain substring, not a pattern ("a|b" matches nothing), and
+    # libtest reports "ok. 0 passed" for it, which reads as a pass. Refuse it.
+    $matched = @(& $exe $Filter --list 2>$null | Where-Object { $_ -match ': test$' }).Count
+    if ($matched -eq 0) { Write-Host "filter '$Filter' matched no tests (it is a substring, not a pattern)" -ForegroundColor Red; exit 2 }
+    & $exe $Filter @Rest
+} else { & $exe @Rest }
 exit $LASTEXITCODE

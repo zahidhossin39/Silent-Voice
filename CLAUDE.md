@@ -30,6 +30,8 @@ $env:PATH += ";$env:USERPROFILE\.cargo\bin"   # cargo NOT on system PATH
 npm run tauri:dev              # full dev app
 npx tauri build                # NSIS installer → Install/
 .\scripts\rust-tests.ps1 [filter]  # Rust unit tests (plain cargo test dies: needs a comctl32 v6 manifest)
+.\scripts\mutate.ps1 -File f -Find a -Replace b -Test t  # prove a test fails on the bug; always restores f
+.\scripts\wait-dev-app.ps1         # wait until tauri:dev restarted after your last Rust edit
 ```
 
 After `cargo build`, whisper DLLs must be copied from `sidecars/` into
