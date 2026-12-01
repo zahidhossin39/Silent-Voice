@@ -1133,8 +1133,11 @@ async fn download_stt_archive(
 
 #[tauri::command]
 async fn delete_model(app: AppHandle, model_id: String) -> Result<(), String> {
-    // Qwen3-ASR runs in llama-server too.
-    release_local_model(&app, &model_id).await;
+    // Qwen3-ASR runs in llama-server too. Other speech models don't, so they
+    // skip the wait for the local-model turn (a model load can take minutes).
+    if registry::stt_engine(&model_id) == registry::SttEngine::LlamaAsr {
+        release_local_model(&app, &model_id).await;
+    }
     downloader::delete_model(&model_id)
 }
 
