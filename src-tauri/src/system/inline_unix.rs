@@ -183,7 +183,14 @@ fn watcher(app: AppHandle) {
             crate::logging::log_info("inline_unix", reason);
         }
 
-        if squiggles.is_empty() {
+        // Clicking the popup moves focus to Silent Voice, so this poll sees no
+        // field. Dropping everything then threw away the field the fix is
+        // about to write to (review #46): keep it while the pointer is on the
+        // popup, and let the next real focus change clear it.
+        let using_popup = popup_for.is_some() && super::squiggle_overlay::cursor_over_popup(&app);
+        if squiggles.is_empty() && using_popup {
+            // Leave the field, underlines and popup as they are.
+        } else if squiggles.is_empty() {
             if active {
                 super::squiggle_overlay::clear(&app);
                 super::squiggle_overlay::hide_popup(&app);

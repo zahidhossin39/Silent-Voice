@@ -121,7 +121,7 @@ Labels: ✅ = checked in code by Claude. 🔁 = Gemini found it too. 📜 = the 
   `system/job.rs:188-192`.
 - [x] **45. Linux inline checker never sees a focused field; non-ASCII fixes get cut** ❓ 🔁
   `atspi.rs:331-340, 599-607`.
-- [ ] **46. Mac: clicking the suggestion popup can't apply a fix** ❓
+- [x] **46. Mac: clicking the suggestion popup can't apply a fix** ❓
   `inline_unix.rs:186-193`.
 - [ ] **47. Mac: whole field text read with no size cap** ❓
   `ax.rs:274`.
