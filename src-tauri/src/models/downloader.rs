@@ -238,6 +238,13 @@ async fn extract_tar_bz2(
             if !rel_is_safe(&rel) {
                 continue;
             }
+            // A link could point outside `dest`, and a later entry written
+            // "through" it would land there too (review #43). Model archives
+            // never need links, so skip them.
+            let kind = entry.header().entry_type();
+            if kind.is_symlink() || kind.is_hard_link() {
+                continue;
+            }
             let target_path = dest_path.join(&rel);
 
             if entry.header().entry_type().is_dir() {
@@ -1189,6 +1196,47 @@ mod tests {
         assert_eq!(std::fs::read(dest.join("dotted.txt")).unwrap(), data);
         assert!(!archive_path.exists(), "archive should be deleted after extraction");
 
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    // Review #43: a link entry pointing outside the models folder, followed by
+    // a file "through" it, could write anywhere. Links are skipped.
+    #[tokio::test]
+    async fn extract_tar_bz2_skips_links() {
+        use bzip2::write::BzEncoder;
+        use bzip2::Compression;
+        use std::io::Write;
+
+        let tmp = std::env::temp_dir().join(format!("sv-test-links-{}", std::process::id()));
+        let dest = tmp.join("dest");
+        let archive_path = tmp.join("test.tar.bz2");
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&dest).unwrap();
+
+        let mut b = tar::Builder::new(Vec::new());
+        for (kind, name) in [(tar::EntryType::Symlink, "top/soft"), (tar::EntryType::Link, "top/hard")] {
+            let mut h = tar::Header::new_gnu();
+            h.set_entry_type(kind);
+            h.set_size(0);
+            h.set_mode(0o777);
+            h.set_link_name("../../outside").unwrap();
+            h.set_cksum();
+            b.append_data(&mut h, name, &[][..]).unwrap();
+        }
+        let data = b"weights";
+        let mut h = tar::Header::new_gnu();
+        h.set_size(data.len() as u64);
+        h.set_mode(0o644);
+        h.set_cksum();
+        b.append_data(&mut h, "top/model.bin", &data[..]).unwrap();
+        let mut enc = BzEncoder::new(Vec::new(), Compression::default());
+        enc.write_all(&b.into_inner().unwrap()).unwrap();
+        std::fs::write(&archive_path, enc.finish().unwrap()).unwrap();
+
+        extract_tar_bz2(archive_path.clone(), dest.clone(), true).await.unwrap();
+        assert_eq!(std::fs::read(dest.join("model.bin")).unwrap(), data);
+        assert!(std::fs::symlink_metadata(dest.join("soft")).is_err(), "symlink must not be created");
+        assert!(std::fs::symlink_metadata(dest.join("hard")).is_err(), "hard link must not be created");
         let _ = std::fs::remove_dir_all(&tmp);
     }
 

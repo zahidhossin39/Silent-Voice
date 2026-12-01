@@ -115,7 +115,7 @@ Labels: ✅ = checked in code by Claude. 🔁 = Gemini found it too. 📜 = the 
   `stores/tauriStorage.ts:23-61`.
 - [x] **42. Slow commands run on the main thread and freeze the window**
   `lib.rs:342-344, 1067-1100` (`copy_diagnostics` and the meeting list).
-- [ ] **43. Tar archive symlinks can write outside the models folder** (needs a tampered archive) ✅
+- [x] **43. Tar archive symlinks can write outside the models folder** (needs a tampered archive) ✅
   `models/downloader.rs:238-249`.
 - [ ] **44. Mac/Linux: orphan whisper-server is never cleaned up after a crash** ❓
   `system/job.rs:188-192`.
