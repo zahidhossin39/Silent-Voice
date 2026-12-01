@@ -17,7 +17,7 @@ fn engine_dir() -> PathBuf {
     crate::system::paths::bundled_dir().join("llama")
 }
 
-fn server_exe() -> PathBuf {
+pub(crate) fn server_exe() -> PathBuf {
     let name = if cfg!(windows) {
         "llama-server.exe"
     } else {

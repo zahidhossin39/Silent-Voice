@@ -117,7 +117,7 @@ Labels: ✅ = checked in code by Claude. 🔁 = Gemini found it too. 📜 = the 
   `lib.rs:342-344, 1067-1100` (`copy_diagnostics` and the meeting list).
 - [x] **43. Tar archive symlinks can write outside the models folder** (needs a tampered archive) ✅
   `models/downloader.rs:238-249`.
-- [ ] **44. Mac/Linux: orphan whisper-server is never cleaned up after a crash** ❓
+- [x] **44. Mac/Linux: orphan whisper-server is never cleaned up after a crash** ❓
   `system/job.rs:188-192`.
 - [ ] **45. Linux inline checker never sees a focused field; non-ASCII fixes get cut** ❓ 🔁
   `atspi.rs:331-340, 599-607`.

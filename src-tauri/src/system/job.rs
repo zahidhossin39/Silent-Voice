@@ -183,13 +183,18 @@ pub fn reap_orphans() {
     }
 }
 
+/// The sidecars to reap: exactly the paths they are launched from. These sit
+/// in `paths::bundled_dir()` (Contents/Resources on macOS, usr/lib/... on
+/// Linux), not next to the exe, so looking beside the exe never matched an
+/// installed build and an orphan kept its port after a crash (review #44).
+#[cfg(any(unix, test))]
+fn reap_targets() -> [std::path::PathBuf; 2] {
+    [crate::transcription::server::server_exe(), crate::llm::llama::server_exe()]
+}
+
 #[cfg(unix)]
 pub fn reap_orphans() {
-    let exe = std::env::current_exe().unwrap_or_default();
-    let app_dir = exe.parent().unwrap_or_else(|| std::path::Path::new(""));
-
-    let whisper_path = app_dir.join("whisper-server");
-    let llama_path = app_dir.join("llama").join("llama-server");
+    let [whisper_path, llama_path] = reap_targets();
 
     let mut reaped_count = 0;
 
@@ -222,3 +227,14 @@ pub fn reap_orphans() {
 
 #[cfg(not(any(windows, unix)))]
 pub fn reap_orphans() {}
+
+#[cfg(test)]
+mod reap_tests {
+    #[test]
+    fn reaps_the_paths_the_sidecars_launch_from() {
+        let bundled = crate::system::paths::bundled_dir();
+        for p in super::reap_targets() {
+            assert!(p.starts_with(&bundled), "{} is not under {}", p.display(), bundled.display());
+        }
+    }
+}

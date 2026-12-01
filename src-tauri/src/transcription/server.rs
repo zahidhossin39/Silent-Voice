@@ -11,7 +11,7 @@ pub const WHISPER_PORT: u16 = 8090;
 
 /// whisper-server sits in the bundled-resource root beside the whisper DLLs —
 /// see paths::bundled_dir for where that is on each OS.
-fn server_exe() -> PathBuf {
+pub(crate) fn server_exe() -> PathBuf {
     crate::system::paths::bundled_dir()
         .join(if cfg!(windows) { "whisper-server.exe" } else { "whisper-server" })
 }
