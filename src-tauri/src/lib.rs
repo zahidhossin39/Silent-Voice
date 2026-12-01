@@ -363,9 +363,22 @@ async fn recommend_device_defaults() -> hardware::DeviceRecommendation {
 
 /// One pasteable blob of app + system info and the tail of the log, so a
 /// non-technical user reporting a problem can share everything at once.
-#[tauri::command(async)]
-fn copy_diagnostics(state: State<AppState>) -> String {
-    format!("{}--- recent log ---\n{}\n", diagnostics_header(&state), crate::logging::recent(400))
+#[tauri::command]
+async fn copy_diagnostics(app: AppHandle) -> String {
+    blocking(move || {
+        let state = app.state::<AppState>();
+        format!("{}--- recent log ---\n{}\n", diagnostics_header(&state), crate::logging::recent(400))
+    })
+    .await
+}
+
+/// Run file/audio/hardware work on the blocking pool. A plain sync command
+/// runs on the main thread and freezes every window, and an async one that
+/// blocks holds up a tokio worker other tasks need (review #42).
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+    // A JoinError only comes from a panic (which aborts the app) or a
+    // cancelled runtime, so there is no result to recover.
+    tauri::async_runtime::spawn_blocking(f).await.expect("blocking task ended")
 }
 
 /// Save diagnostics + the whole log to Downloads and show the file.
@@ -651,7 +664,12 @@ fn get_autostart() -> bool {
 /// Apply an inline-proofread suggestion the macOS popup is offering.
 /// Returns false when the text moved under us, in which case nothing is written.
 #[tauri::command]
-fn inline_fix(start: usize, end: usize, expected: String, replacement: String) -> bool {
+async fn inline_fix(start: usize, end: usize, expected: String, replacement: String) -> bool {
+    // Linux waits up to 1.5 s for the watcher to apply it.
+    blocking(move || inline_fix_now(start, end, expected, replacement)).await
+}
+
+fn inline_fix_now(start: usize, end: usize, expected: String, replacement: String) -> bool {
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
         system::inline_unix::apply_pending_fix(start, end, &expected, &replacement)
@@ -1058,17 +1076,20 @@ async fn download_llm_model(
 
 #[tauri::command]
 async fn delete_llm_model(app: AppHandle, model_id: String) -> Result<(), String> {
-    release_local_model(&app, &model_id).await;
+    let _turn = release_local_model(&app, &model_id).await;
     downloader::delete_llm_model(&model_id)
 }
 
 /// Wait for any local-model call to finish, then stop llama-server if it has
-/// `model_id` open, so its file can be deleted (review #39).
-async fn release_local_model(app: &AppHandle, model_id: &str) {
-    let _turn = LOCAL_LLM_TURN.lock().await;
+/// `model_id` open, so its file can be deleted (review #39). The caller keeps
+/// the returned turn until the file is gone: let go earlier, and a waiting
+/// call could start the server on the same file again and lock it.
+async fn release_local_model(app: &AppHandle, model_id: &str) -> tokio::sync::MutexGuard<'static, ()> {
+    let turn = LOCAL_LLM_TURN.lock().await;
     if let Ok(mut server) = app.state::<AppState>().llama.lock() {
         server.release(model_id);
     }
+    turn
 }
 
 /// Run a downloaded local model through the bundled llama.cpp engine. Used by
@@ -1135,9 +1156,11 @@ async fn download_stt_archive(
 async fn delete_model(app: AppHandle, model_id: String) -> Result<(), String> {
     // Qwen3-ASR runs in llama-server too. Other speech models don't, so they
     // skip the wait for the local-model turn (a model load can take minutes).
-    if registry::stt_engine(&model_id) == registry::SttEngine::LlamaAsr {
-        release_local_model(&app, &model_id).await;
-    }
+    let _turn = if registry::stt_engine(&model_id) == registry::SttEngine::LlamaAsr {
+        Some(release_local_model(&app, &model_id).await)
+    } else {
+        None
+    };
     downloader::delete_model(&model_id)
 }
 
@@ -1243,25 +1266,25 @@ fn meeting_set_people(app: AppHandle, id: i64, others: Option<u32>) -> Result<()
 }
 
 /// Ids of the meetings that mention `query`, newest first.
-#[tauri::command(async)]
-fn meetings_search(query: String) -> Vec<i64> {
-    transcripts::search(&query)
+#[tauri::command]
+async fn meetings_search(query: String) -> Vec<i64> {
+    blocking(move || transcripts::search(&query)).await
 }
 
 /// A stretch of one meeting track, or both mixed (no speaker), as WAV bytes (an ArrayBuffer in the page).
-#[tauri::command(async)]
-fn meeting_audio_clip(id: i64, speaker: Option<transcripts::Speaker>, start_ms: u64, end_ms: u64) -> Result<tauri::ipc::Response, String> {
-    transcripts::audio_clip(id, speaker, start_ms, end_ms).map(tauri::ipc::Response::new)
+#[tauri::command]
+async fn meeting_audio_clip(id: i64, speaker: Option<transcripts::Speaker>, start_ms: u64, end_ms: u64) -> Result<tauri::ipc::Response, String> {
+    blocking(move || transcripts::audio_clip(id, speaker, start_ms, end_ms).map(tauri::ipc::Response::new)).await
 }
 
-#[tauri::command(async)]
-fn transcripts_list() -> Vec<transcripts::Transcript> {
-    transcripts::list()
+#[tauri::command]
+async fn transcripts_list() -> Vec<transcripts::Transcript> {
+    blocking(transcripts::list).await
 }
 
-#[tauri::command(async)]
-fn transcript_get(id: i64) -> Result<transcripts::Transcript, String> {
-    transcripts::load(id)
+#[tauri::command]
+async fn transcript_get(id: i64) -> Result<transcripts::Transcript, String> {
+    blocking(move || transcripts::load(id)).await
 }
 
 #[tauri::command]
@@ -2179,9 +2202,9 @@ pub fn run() {
 
 /// Commands that read every transcript, decode audio, or scan the hardware.
 /// A plain sync command runs on the main thread and freezes every window
-/// while it works (review #42), so each must be `async`.
+/// while it works (review #42), so each is async and runs through `blocking`.
 #[cfg(test)]
-const SLOW_COMMANDS: [&str; 5] = ["copy_diagnostics", "meetings_search", "meeting_audio_clip", "transcripts_list", "transcript_get"];
+const SLOW_COMMANDS: [&str; 6] = ["inline_fix", "copy_diagnostics", "meetings_search", "meeting_audio_clip", "transcripts_list", "transcript_get"];
 
 #[cfg(test)]
 mod slow_command_tests {
@@ -2190,9 +2213,10 @@ mod slow_command_tests {
         let src = include_str!("lib.rs").replace("\r\n", "\n");
         for name in super::SLOW_COMMANDS {
             let at = src.find(&format!("fn {name}(")).unwrap_or_else(|| panic!("{name} not found"));
-            let before = &src[..at];
-            let ok = before.ends_with("#[tauri::command(async)]\n") || before.ends_with("async ");
-            assert!(ok, "{name} must be #[tauri::command(async)] or async fn");
+            // Just this function: up to its closing brace at the start of a line.
+            let body = &src[at..at + src[at..].find("\n}\n").unwrap_or(src.len() - at)];
+            let ok = src[..at].ends_with("async ") && body.contains("blocking(");
+            assert!(ok, "{name} must be an async fn that runs its work through blocking()");
         }
     }
 }
