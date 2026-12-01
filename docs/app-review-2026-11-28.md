@@ -132,7 +132,7 @@ Labels: ✅ = checked in code by Claude. 🔁 = Gemini found it too. 📜 = the 
   `transcription/whisper.rs:48` checks only for a Whisper `ggml-*.bin` file. Also `:38` sends the vocabulary prompt even when "Use custom vocabulary" is off.
 - [x] **50. A stale chunk failure from the last dictation can switch off chunking for the new one** ✅ (Gemini)
   `audio/segmenter.rs:222` sets `failed` without the `is_current` check that `commit` has. Overlapping chunks also share one `chunk.wav` (`:266`).
-- [ ] **51. Startup preloads `base.en` (never downloaded) when settings arrive late** ✅ 📜 (Gemini)
+- [x] **51. Startup preloads `base.en` (never downloaded) when settings arrive late** ✅ 📜 (Gemini)
   `lib.rs:139, 1788-1798`. 8 startups in the logs did this, so the first dictation after them was cold.
 - [ ] **52. Changing a meeting's People count twice runs two speaker passes; the slower one wins** (Gemini)
   `lib.rs:1067-1078`, `meeting_job.rs:344-424`.

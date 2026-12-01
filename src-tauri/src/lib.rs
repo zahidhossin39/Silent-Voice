@@ -136,6 +136,16 @@ async fn warm_if_free(gate: &tokio::sync::Mutex<()>, warm: impl FnOnce() + Send 
     true
 }
 
+/// Set when the startup preload waited 30 s for settings that never came.
+static STARTUP_GAVE_UP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether a settings push should warm the speech model. The first push is
+/// startup's to warm, unless startup already gave up waiting for it; later
+/// pushes warm only when the model settings changed.
+fn preload_on_push(first_push: bool, startup_gave_up: bool, changed: bool) -> bool {
+    if first_push { startup_gave_up } else { changed }
+}
+
 /// One per-app profile rule, fully resolved by the frontend.
 #[derive(Deserialize, Clone, Default)]
 pub struct AppProfile {
@@ -509,7 +519,8 @@ fn update_runtime_config(
     drop(cfg);
     // Startup has its own preload; after that, rebuild the model as soon as the
     // user stops typing, so the next dictation doesn't wait ~10 s for it.
-    if state.config_pushed.swap(true, std::sync::atomic::Ordering::Relaxed) && changed {
+    let first_push = !state.config_pushed.swap(true, std::sync::atomic::Ordering::Relaxed);
+    if preload_on_push(first_push, STARTUP_GAVE_UP.load(std::sync::atomic::Ordering::Relaxed), changed) {
         static GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let gen = GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         tauri::async_runtime::spawn(async move {
@@ -1961,7 +1972,17 @@ pub fn run() {
                         break;
                     }
                 }
-                let _ = transcription::whisper::preload(&handle_stt).await;
+                let pushed = || handle_stt.state::<AppState>().config_pushed.load(std::sync::atomic::Ordering::Relaxed);
+                if !pushed() {
+                    // No settings yet: warming the built-in default (base.en, often
+                    // never downloaded) helps nobody. Hand the preload to the first
+                    // settings push, and re-check in case it landed just now.
+                    STARTUP_GAVE_UP.store(true, std::sync::atomic::Ordering::Relaxed);
+                    crate::logging::log_info("stt", "startup preload: no settings after 30 s; the first settings push will preload");
+                }
+                if pushed() {
+                    let _ = transcription::whisper::preload(&handle_stt).await;
+                }
                 loop {
                     tokio::time::sleep(std::time::Duration::from_secs(30)).await;
                     let state = handle_stt.state::<AppState>();
@@ -2146,7 +2167,17 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::{should_unload, warm_if_free};
+    use super::{preload_on_push, should_unload, warm_if_free};
+
+    // Review #51: settings that arrived after the 30 s startup wait were never
+    // preloaded (startup had warmed the never-downloaded default instead).
+    #[test]
+    fn late_settings_still_get_preloaded() {
+        assert!(preload_on_push(true, true, false), "first push after startup gave up");
+        assert!(!preload_on_push(true, false, true), "first push while startup still waits: startup warms it");
+        assert!(preload_on_push(false, false, true), "a later change rebuilds the model");
+        assert!(!preload_on_push(false, true, false), "a later push with no model change does nothing");
+    }
 
     #[test]
     fn window_fits_small_screens_and_caps_on_big_ones() {
