@@ -625,7 +625,9 @@ impl ElementRef {
             let insert = |text: &str| -> bool {
                 let c = c_str(text);
                 let mut err: GError = std::ptr::null_mut();
-                let ok = (api.insert_text)(editable, start as c_int, c.as_ptr(), text.len() as c_int, &mut err) != 0;
+                // The CString's own length: c_str() turns text with a NUL into
+                // "", and text.len() would then read past its buffer.
+                let ok = (api.insert_text)(editable, start as c_int, c.as_ptr(), c.as_bytes().len() as c_int, &mut err) != 0;
                 clear_err(err);
                 ok
             };
