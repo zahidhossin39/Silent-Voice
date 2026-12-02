@@ -1,6 +1,6 @@
 [package]
 name = "silent-voice"
-version = "0.3.0"
+version = "0.4.0"
 description = "Free, local-first voice-to-text dictation"
 authors = ["Silent Voice"]
 edition = "2021"
