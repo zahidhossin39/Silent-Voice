@@ -96,4 +96,4 @@ After `cargo build`, whisper DLLs must be copied from `sidecars/` into
   (forwarded via single-instance), paste via `wtype`. AUR `silent-voice-bin` is
   published by `aur.yml` on release; it drops `.package-managed` so the in-app updater stays off.
 
-**Current state:** v0.3.0 released; branch `experiment-grammar` is working through `docs/app-review-2026-11-28.md`. Release history: HANDBOOK §5.
+**Current state:** v0.4.0 released (all 59 fixes from `docs/app-review-2026-11-28.md`, merged via PR #2). Work happens on `main` or a new branch. Release history: HANDBOOK §5.
