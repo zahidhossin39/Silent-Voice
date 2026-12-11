@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Official Website & Download
+    url: https://zaidhossain.com/silent-voice/
+    about: Overview, installers, and release highlights for Silent Voice.
+  - name: Security Vulnerability Report
+    url: https://github.com/zahidhossin39/Silent-Voice/security/advisories/new
+    about: Report a security or privacy issue privately (see SECURITY.md).
