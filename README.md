@@ -1,5 +1,7 @@
 # Silent Voice
 
+**[Website & Download](https://zaidhossain.com/silent-voice/)** · **[GitHub Releases](https://github.com/zahidhossin39/Silent-Voice/releases)** · **[Privacy](PRIVACY.md)** · **[Security](SECURITY.md)**
+
 A free, open-source, **local-first** voice-to-text desktop app — like Wispr Flow / SuperWhisper, but unlimited, private, and offline by default.
 
 Hold a hotkey, speak, release → your words are transcribed by a local Whisper model and pasted at your cursor. No subscription, no word limits, no telemetry. Optional cloud APIs (OpenAI, Anthropic, OpenRouter, …) if you want them.
