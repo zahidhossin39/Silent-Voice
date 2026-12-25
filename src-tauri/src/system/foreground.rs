@@ -55,14 +55,172 @@ pub fn foreground_app() -> Option<String> {
     .map(|s| s.to_lowercase())
 }
 
+#[cfg(any(target_os = "linux", test))]
+#[derive(Debug, PartialEq, Eq)]
+struct LinuxWindowInfo {
+    app: Option<String>,
+    hwnd: isize,
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn parse_hex_window_id(raw: &str) -> Option<isize> {
+    let hex = raw
+        .trim()
+        .strip_prefix("0x")
+        .or_else(|| raw.trim().strip_prefix("0X"))
+        .unwrap_or(raw.trim());
+    let val = u64::from_str_radix(hex, 16).ok()?;
+    if val == 0 {
+        None
+    } else {
+        Some(val as isize)
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn parse_xprop_active_window_token(output: &str) -> Option<&str> {
+    output.split_whitespace().last()
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn parse_xprop_wm_class(output: &str) -> Option<String> {
+    let trimmed = output.trim_end();
+    let without_end_quote = trimmed.strip_suffix('"')?;
+    let start = without_end_quote.rfind('"')?;
+    let class = &without_end_quote[start + 1..];
+    if class.is_empty() {
+        None
+    } else {
+        Some(class.to_lowercase())
+    }
+}
+
+/// Parse `hyprctl activewindow -j` JSON output.
+/// Returns `None` on invalid JSON or an empty `{}` (no active window).
+#[cfg(any(target_os = "linux", test))]
+fn parse_hyprland_active_window(json: &str) -> Option<LinuxWindowInfo> {
+    let v: serde_json::Value = serde_json::from_str(json).ok()?;
+    let obj = v.as_object()?;
+    if obj.is_empty() {
+        return None;
+    }
+    let app = obj
+        .get("class")
+        .and_then(|c| c.as_str())
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            obj.get("initialClass")
+                .and_then(|c| c.as_str())
+                .filter(|s| !s.is_empty())
+        })
+        .map(|s| s.to_lowercase());
+    let hwnd = obj
+        .get("address")
+        .and_then(|a| a.as_str())
+        .and_then(parse_hex_window_id)
+        .unwrap_or(0);
+    if app.is_none() && hwnd == 0 {
+        return None;
+    }
+    Some(LinuxWindowInfo { app, hwnd })
+}
+
+/// Walk a `swaymsg -t get_tree` JSON tree and extract the focused window's
+/// app name (`app_id` for native Wayland, `window_properties.class` for
+/// XWayland) and numeric `id`.
+#[cfg(any(target_os = "linux", test))]
+fn parse_sway_focused_node(json: &str) -> Option<LinuxWindowInfo> {
+    fn find_focused(node: &serde_json::Value) -> Option<&serde_json::Value> {
+        for key in ["nodes", "floating_nodes"] {
+            if let Some(children) = node.get(key).and_then(|v| v.as_array()) {
+                for child in children {
+                    if let Some(found) = find_focused(child) {
+                        return Some(found);
+                    }
+                }
+            }
+        }
+        if node.get("focused").and_then(|v| v.as_bool()) == Some(true) {
+            Some(node)
+        } else {
+            None
+        }
+    }
+
+    let root: serde_json::Value = serde_json::from_str(json).ok()?;
+    let focused = find_focused(&root)?;
+    let app = focused
+        .get("app_id")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            focused
+                .get("window_properties")
+                .and_then(|wp| wp.get("class"))
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+        })
+        .map(|s| s.to_lowercase());
+    let node_type = focused.get("type").and_then(|v| v.as_str());
+    if app.is_none() && matches!(node_type, Some("root" | "output" | "workspace")) {
+        return None;
+    }
+    let hwnd = focused
+        .get("id")
+        .and_then(|v| v.as_i64())
+        .map(|v| v as isize)
+        .unwrap_or(0);
+    if app.is_none() && hwnd == 0 {
+        return None;
+    }
+    Some(LinuxWindowInfo { app, hwnd })
+}
+
+#[cfg(target_os = "linux")]
+fn is_wayland_session() -> bool {
+    std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty())
+}
+
+/// On Wayland, query the active compositor natively (Hyprland, Sway) before
+/// touching `xprop`. If neither compositor is active, only accept an `xprop`
+/// result when `WM_CLASS` is actually present — rejecting XWayland's stuck
+/// dummy window ID (`0x200000` / `2097152`) that has no `WM_CLASS`.
+#[cfg(target_os = "linux")]
+fn wayland_foreground() -> Option<LinuxWindowInfo> {
+    if std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some_and(|v| !v.is_empty()) {
+        if let Some(info) = run_cmd("hyprctl", &["activewindow", "-j"])
+            .and_then(|out| parse_hyprland_active_window(&out))
+        {
+            return Some(info);
+        }
+    }
+    if std::env::var_os("SWAYSOCK").is_some_and(|v| !v.is_empty()) {
+        if let Some(info) = run_cmd("swaymsg", &["-t", "get_tree"])
+            .and_then(|out| parse_sway_focused_node(&out))
+        {
+            return Some(info);
+        }
+    }
+    let active_win = run_cmd("xprop", &["-root", "_NET_ACTIVE_WINDOW"])?;
+    let win_id = parse_xprop_active_window_token(&active_win)?;
+    let wm_class = run_cmd("xprop", &["-id", win_id, "WM_CLASS"])?;
+    let app = parse_xprop_wm_class(&wm_class)?;
+    let hwnd = parse_hex_window_id(win_id).unwrap_or(0);
+    Some(LinuxWindowInfo {
+        app: Some(app),
+        hwnd,
+    })
+}
+
 #[cfg(target_os = "linux")]
 pub fn foreground_app() -> Option<String> {
+    if is_wayland_session() {
+        return wayland_foreground().and_then(|info| info.app);
+    }
     let active_win = run_cmd("xprop", &["-root", "_NET_ACTIVE_WINDOW"])?;
-    let win_id = active_win.split_whitespace().last()?;
+    let win_id = parse_xprop_active_window_token(&active_win)?;
     let wm_class = run_cmd("xprop", &["-id", win_id, "WM_CLASS"])?;
-    let trimmed = wm_class.trim_end().trim_end_matches('"');
-    let start = trimmed.rfind('"')?;
-    Some(trimmed[start + 1..].to_lowercase())
+    parse_xprop_wm_class(&wm_class)
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -171,10 +329,121 @@ pub fn foreground_hwnd() -> isize {
 
 #[cfg(target_os = "linux")]
 pub fn foreground_hwnd() -> isize {
+    if is_wayland_session() {
+        return wayland_foreground().map(|info| info.hwnd).unwrap_or(0);
+    }
     run_cmd("xprop", &["-root", "_NET_ACTIVE_WINDOW"])
-        .and_then(|out| {
-            let id = out.split_whitespace().last()?;
-            i64::from_str_radix(id.trim_start_matches("0x"), 16).ok()
-        })
-        .unwrap_or(0) as isize
+        .and_then(|out| parse_xprop_active_window_token(&out).and_then(parse_hex_window_id))
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hyprland_parses_class_and_hex_address() {
+        let json = r#"{
+            "address": "0x55a1b2c3d4e0",
+            "class": "Firefox",
+            "initialClass": "firefox",
+            "title": "Silent Voice"
+        }"#;
+        let info = parse_hyprland_active_window(json).expect("should parse active window");
+        assert_eq!(info.app.as_deref(), Some("firefox"));
+        assert_eq!(info.hwnd, 0x55a1_b2c3_d4e0_u64 as isize);
+    }
+
+    #[test]
+    fn hyprland_falls_back_to_initial_class_and_rejects_empty() {
+        let with_initial = r#"{"address": "0x1234", "class": "", "initialClass": "Alacritty"}"#;
+        let info = parse_hyprland_active_window(with_initial).expect("should use initialClass");
+        assert_eq!(info.app.as_deref(), Some("alacritty"));
+        assert_eq!(info.hwnd, 0x1234);
+
+        assert_eq!(parse_hyprland_active_window("{}"), None);
+        assert_eq!(parse_hyprland_active_window("not json"), None);
+    }
+
+    #[test]
+    fn sway_parses_native_wayland_focused_node() {
+        let tree = r#"{
+            "id": 1,
+            "type": "root",
+            "focused": false,
+            "nodes": [
+                {
+                    "id": 2,
+                    "type": "workspace",
+                    "focused": false,
+                    "nodes": [
+                        {
+                            "id": 42,
+                            "type": "con",
+                            "focused": true,
+                            "app_id": "Org.Wezfurlong.Wezterm",
+                            "nodes": [],
+                            "floating_nodes": []
+                        }
+                    ],
+                    "floating_nodes": []
+                }
+            ],
+            "floating_nodes": []
+        }"#;
+        let info = parse_sway_focused_node(tree).expect("should find focused node");
+        assert_eq!(info.app.as_deref(), Some("org.wezfurlong.wezterm"));
+        assert_eq!(info.hwnd, 42);
+    }
+
+    #[test]
+    fn sway_parses_floating_xwayland_node_and_ignores_empty_workspace() {
+        let floating = r#"{
+            "id": 1,
+            "type": "root",
+            "focused": false,
+            "nodes": [],
+            "floating_nodes": [
+                {
+                    "id": 99,
+                    "type": "floating_con",
+                    "focused": true,
+                    "app_id": null,
+                    "window_properties": { "class": "Code", "instance": "code" },
+                    "nodes": [],
+                    "floating_nodes": []
+                }
+            ]
+        }"#;
+        let info = parse_sway_focused_node(floating).expect("should find floating xwayland node");
+        assert_eq!(info.app.as_deref(), Some("code"));
+        assert_eq!(info.hwnd, 99);
+
+        let empty_ws = r#"{
+            "id": 1,
+            "type": "root",
+            "focused": false,
+            "nodes": [
+                { "id": 5, "type": "workspace", "focused": true, "nodes": [], "floating_nodes": [] }
+            ],
+            "floating_nodes": []
+        }"#;
+        assert_eq!(parse_sway_focused_node(empty_ws), None);
+    }
+
+    #[test]
+    fn xprop_helpers_parse_valid_and_reject_dummy_without_wm_class() {
+        let active = "_NET_ACTIVE_WINDOW(WINDOW): window id # 0x200000\n";
+        let tok = parse_xprop_active_window_token(active).expect("token");
+        assert_eq!(tok, "0x200000");
+        assert_eq!(parse_hex_window_id(tok), Some(0x200000));
+        assert_eq!(parse_hex_window_id("0x0"), None);
+
+        assert_eq!(
+            parse_xprop_wm_class("WM_CLASS(STRING) = \"code\", \"Code\"\n"),
+            Some("code".to_string())
+        );
+        assert_eq!(parse_xprop_wm_class("WM_CLASS:  not found.\n"), None);
+        assert_eq!(parse_xprop_wm_class("WM_CLASS(STRING) = \"\", \"\"\n"), None);
+    }
 }

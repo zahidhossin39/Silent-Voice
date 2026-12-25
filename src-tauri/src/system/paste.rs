@@ -64,6 +64,29 @@ fn on_main_thread<R>(f: impl FnOnce() -> R) -> R {
     f()
 }
 
+/// Format the diagnostic log line when `wtype` exits non-zero.
+#[cfg(any(target_os = "linux", test))]
+fn format_wtype_failure(exit_code: Option<i32>, stderr: &str) -> String {
+    let status = match exit_code {
+        Some(code) => format!("exit {code}"),
+        None => "terminated by signal".to_string(),
+    };
+    let detail = stderr.trim();
+    if detail.is_empty() {
+        format!("wtype failed ({status}); falling back to Ctrl+V (keeping clipboard)")
+    } else {
+        format!("wtype failed ({status}: {detail}); falling back to Ctrl+V (keeping clipboard)")
+    }
+}
+
+/// Decide whether to restore the previous clipboard after simulating Ctrl+V.
+/// On Linux Wayland when `wtype` fails and we fall back to XTest Ctrl+V,
+/// native Wayland apps silently ignore the synthetic keystroke — leave the
+/// dictated text on the clipboard so the user can press Ctrl+V manually.
+fn should_restore_clipboard(wayland_fallback: bool, clipboard_still_ours: bool) -> bool {
+    !wayland_fallback && clipboard_still_ours
+}
+
 /// Copy `text` to the clipboard, simulate the paste shortcut at the current
 /// cursor, then restore the previous clipboard contents.
 ///
@@ -73,15 +96,35 @@ pub fn paste_at_cursor(text: &str) -> Result<(), String> {
     // `wtype` types through the virtual-keyboard protocol instead (Hyprland,
     // Sway, other wlroots compositors). If it's missing or the compositor
     // refuses it (GNOME, KDE), fall through to the old path, which still
-    // reaches XWayland windows — so nothing that worked before breaks.
+    // reaches XWayland windows — and keep the dictated text on the clipboard
+    // so native Wayland users can immediately press Ctrl+V themselves.
     #[cfg(target_os = "linux")]
-    if std::env::var_os("WAYLAND_DISPLAY").is_some() {
-        match std::process::Command::new("wtype").arg("--").arg(text).status() {
-            Ok(s) if s.success() => return Ok(()),
-            Ok(_) => crate::logging::log_info("paste", "wtype failed; falling back to Ctrl+V"),
-            Err(_) => crate::logging::log_info("paste", "wtype not installed; falling back to Ctrl+V"),
+    let wayland_fallback = if std::env::var_os("WAYLAND_DISPLAY")
+        .is_some_and(|v| !v.is_empty())
+    {
+        match std::process::Command::new("wtype").arg("--").arg(text).output() {
+            Ok(out) if out.status.success() => return Ok(()),
+            Ok(out) => {
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                crate::logging::log_info(
+                    "paste",
+                    &format_wtype_failure(out.status.code(), &stderr),
+                );
+                true
+            }
+            Err(e) => {
+                crate::logging::log_info(
+                    "paste",
+                    &format!("wtype unavailable ({e}); falling back to Ctrl+V (keeping clipboard)"),
+                );
+                true
+            }
         }
-    }
+    } else {
+        false
+    };
+    #[cfg(not(target_os = "linux"))]
+    let wayland_fallback = false;
 
     // Windows: snapshot EVERY format (images, copied files, rich text), not just
     // text, so a dictation never wipes a copied screenshot or file.
@@ -89,7 +132,11 @@ pub fn paste_at_cursor(text: &str) -> Result<(), String> {
     let original = win_clip::save();
     let mut clipboard = Clipboard::new().map_err(|e| e.to_string())?;
     #[cfg(not(windows))]
-    let original = clipboard.get_text().ok();
+    let original = if wayland_fallback {
+        None
+    } else {
+        clipboard.get_text().ok()
+    };
 
     clipboard
         .set_text(text.to_string())
@@ -99,12 +146,13 @@ pub fn paste_at_cursor(text: &str) -> Result<(), String> {
     press_shortcut('v')?;
 
     // Restore the user's original clipboard after the paste lands — but only if
-    // the clipboard still holds OUR text. If the user copied something new during
-    // the paste window, restoring our saved copy would clobber their fresh one.
+    // the clipboard still holds OUR text and we're not on the Wayland Ctrl+V
+    // fallback path. If the user copied something new during the paste window,
+    // restoring our saved copy would clobber their fresh one.
     thread::sleep(Duration::from_millis(250));
     let still_ours = clipboard.get_text().ok().as_deref() == Some(text);
     drop(clipboard);
-    if still_ours {
+    if should_restore_clipboard(wayland_fallback, still_ours) {
         #[cfg(windows)]
         if !original.is_empty() {
             win_clip::restore(&original);
@@ -269,4 +317,46 @@ pub(crate) mod win_clip {
 pub fn set_clipboard(text: &str) -> Result<(), String> {
     let mut clipboard = Clipboard::new().map_err(|e| e.to_string())?;
     clipboard.set_text(text.to_string()).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wayland_fallback_never_restores_clipboard() {
+        assert!(!should_restore_clipboard(true, true));
+        assert!(!should_restore_clipboard(true, false));
+    }
+
+    #[test]
+    fn normal_path_restores_only_when_clipboard_still_ours() {
+        assert!(should_restore_clipboard(false, true));
+        assert!(!should_restore_clipboard(false, false));
+    }
+
+    #[test]
+    fn format_wtype_failure_includes_exit_code_and_trimmed_stderr() {
+        let msg = format_wtype_failure(
+            Some(1),
+            "  Compositor does not support the virtual keyboard protocol\n",
+        );
+        assert!(msg.contains("exit 1"), "missing exit code: {msg}");
+        assert!(
+            msg.contains("Compositor does not support the virtual keyboard protocol"),
+            "missing stderr: {msg}"
+        );
+        assert!(!msg.contains('\n'), "stderr was not trimmed: {msg}");
+    }
+
+    #[test]
+    fn format_wtype_failure_handles_empty_stderr_and_signal() {
+        let empty = format_wtype_failure(Some(127), "   \n");
+        assert!(empty.contains("exit 127"), "missing exit code: {empty}");
+        assert!(!empty.contains("exit 127:"), "unexpected colon for empty stderr: {empty}");
+
+        let sig = format_wtype_failure(None, "killed");
+        assert!(sig.contains("terminated by signal"), "missing signal note: {sig}");
+        assert!(sig.contains("killed"), "missing stderr: {sig}");
+    }
 }
