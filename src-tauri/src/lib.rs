@@ -411,6 +411,63 @@ fn open_url(url: String) -> Result<(), String> {
     r.map(|_| ()).map_err(|e| format!("Could not open the browser: {e}"))
 }
 
+#[cfg(any(target_os = "linux", test))]
+fn format_linux_diagnostics(
+    wayland_display: Option<&str>,
+    display: Option<&str>,
+    desktop: Option<&str>,
+    has_tool: impl Fn(&str) -> bool,
+) -> String {
+    let display_server = if wayland_display.is_some_and(|v| !v.is_empty()) {
+        "wayland"
+    } else if display.is_some_and(|v| !v.is_empty()) {
+        "x11"
+    } else {
+        "unknown"
+    };
+    let desktop = desktop
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .unwrap_or("unknown");
+    let tools = ["wtype", "wl-paste", "xclip", "xprop"]
+        .iter()
+        .map(|t| format!("{t}={}", if has_tool(t) { "yes" } else { "no" }))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "display server: {display_server}\n\
+         desktop: {desktop}\n\
+         linux tools: {tools}\n"
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn tool_on_path(name: &str) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(path) = std::env::var_os("PATH") else {
+        return false;
+    };
+    std::env::split_paths(&path).any(|dir| {
+        dir.join(name)
+            .metadata()
+            .map(|m| m.is_file() && (m.permissions().mode() & 0o111 != 0))
+            .unwrap_or(false)
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn linux_diagnostics() -> String {
+    let wayland = std::env::var("WAYLAND_DISPLAY").ok();
+    let display = std::env::var("DISPLAY").ok();
+    let desktop = std::env::var("XDG_CURRENT_DESKTOP").ok();
+    format_linux_diagnostics(
+        wayland.as_deref(),
+        display.as_deref(),
+        desktop.as_deref(),
+        tool_on_path,
+    )
+}
+
 fn diagnostics_header(state: &AppState) -> String {
     let hw = hardware::detect();
     let (model, source, lang, gpu, hp, threads, mode) = state
@@ -428,10 +485,15 @@ fn diagnostics_header(state: &AppState) -> String {
             )
         })
         .unwrap_or_default();
+    #[cfg(target_os = "linux")]
+    let linux_env = linux_diagnostics();
+    #[cfg(not(target_os = "linux"))]
+    let linux_env = "";
     format!(
         "Silent Voice diagnostics\n\
          version: {ver}\n\
          os: {os}\n\
+         {linux_env}\
          cpu: {cpu} ({phys} cores / {logi} threads)\n\
          ram: {ram_total:.1} GB total, {ram_free:.1} GB free\n\
          gpu: {gpu_name}\n\
@@ -1753,8 +1815,6 @@ fn window_size(area_w: f64, area_h: f64) -> (f64, f64) {
 }
 
 pub fn run() {
-    logging::log_info("app", &format!("Silent Voice starting (v{})", env!("CARGO_PKG_VERSION")));
-
     // Stop WebView2 from suspending/blanking occluded background windows — this
     // is what made the always-on-top overlay vanish after a while.
     std::env::set_var(
@@ -1764,11 +1824,15 @@ pub fn run() {
 
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
-            // `silent-voice --start/--stop/--toggle` from a compositor keybind
-            // (Wayland gives apps no global hotkeys). Handled by the running
-            // instance; no window pops up.
+            // `silent-voice --start/--stop/--toggle/--read-aloud` from a
+            // compositor keybind (Wayland gives apps no global hotkeys).
+            // Handled by the running instance; no window pops up.
             if let Some(flag) = args.iter().find(|a| matches!(a.as_str(), "--start" | "--stop" | "--toggle")) {
                 system::hotkey::cli_record(app, flag);
+                return;
+            }
+            if args.iter().any(|a| a == "--read-aloud") {
+                system::tts::read_selection(app);
                 return;
             }
             if let Some(win) = app.get_webview_window("main") {
@@ -1855,6 +1919,7 @@ pub fn run() {
             }
         })
         .setup(|app| {
+            logging::log_info("app", &format!("Silent Voice starting (v{})", env!("CARGO_PKG_VERSION")));
             let _ = registry::ensure_dirs();
             // The pre-release speaker model (titanet, 40 MB), replaced by CAM++ `voice.onnx`.
             let _ = std::fs::remove_file(registry::diarize_dir().join("embedding.onnx"));
@@ -2308,5 +2373,42 @@ mod tests {
         assert!(warm_if_free(&gate, move || p.store(g.try_lock().is_ok(), Ordering::SeqCst)).await);
         assert!(!piece_could_start.load(Ordering::SeqCst), "a piece got the recognizer during the warm-up");
         assert!(gate.try_lock().is_ok(), "released afterwards");
+    }
+
+    #[test]
+    fn linux_diagnostics_reports_display_desktop_and_tools() {
+        let out = super::format_linux_diagnostics(
+            Some("wayland-1"),
+            Some(":0"),
+            Some("Hyprland"),
+            |t| matches!(t, "wtype" | "wl-paste"),
+        );
+        assert!(out.contains("display server: wayland\n"), "{out}");
+        assert!(out.contains("desktop: Hyprland\n"), "{out}");
+        assert!(
+            out.contains("linux tools: wtype=yes, wl-paste=yes, xclip=no, xprop=no\n"),
+            "{out}"
+        );
+
+        let x11 = super::format_linux_diagnostics(
+            Some(""),
+            Some(":0"),
+            Some("  "),
+            |t| t == "xclip" || t == "xprop",
+        );
+        assert!(x11.contains("display server: x11\n"), "{x11}");
+        assert!(x11.contains("desktop: unknown\n"), "{x11}");
+        assert!(
+            x11.contains("linux tools: wtype=no, wl-paste=no, xclip=yes, xprop=yes\n"),
+            "{x11}"
+        );
+
+        let headless = super::format_linux_diagnostics(None, None, None, |_| false);
+        assert!(headless.contains("display server: unknown\n"), "{headless}");
+        assert!(headless.contains("desktop: unknown\n"), "{headless}");
+        assert!(
+            headless.contains("linux tools: wtype=no, wl-paste=no, xclip=no, xprop=no\n"),
+            "{headless}"
+        );
     }
 }

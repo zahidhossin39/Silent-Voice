@@ -440,9 +440,14 @@ pub(crate) fn tell_speakers_apart(app: &AppHandle, id: i64, split: Option<&Cfg>)
     });
     if let Ok(t) = saved {
         let n = t.lines.iter().filter_map(|l| l.who).max().unwrap_or(0);
-        crate::logging::log_info("meeting", &format!("{n} other speakers told apart in {:.0} s; {split} lines split between two of them", started.elapsed().as_secs_f32()));
+        crate::logging::log_info("meeting", &format_diarize_summary(n, started.elapsed().as_secs_f32(), split));
         let _ = app.emit("transcript://update", &t);
     }
+}
+
+fn format_diarize_summary(n: u32, elapsed_secs: f32, split: usize) -> String {
+    let speaker_word = if n == 1 { "speaker" } else { "speakers" };
+    format!("{n} other {speaker_word} told apart in {elapsed_secs:.0} s; {split} lines split between two of them")
 }
 
 /// The worker: until both tracks end, cut each into pieces, transcribe them,
@@ -930,5 +935,21 @@ mod tests {
         let mut t = Transcript::new(1, Kind::Meeting, String::new(), String::new(), "m".into());
         run(&mut t, rx, chunkers(), |_| Err("model 'base.en' is not downloaded".into()), |_, _| {});
         assert!(t.error.as_deref().is_some_and(|e| e.contains("not downloaded")), "{:?}", t.error);
+    }
+
+    #[test]
+    fn diarize_summary_pluralizes_speaker() {
+        assert_eq!(
+            format_diarize_summary(1, 4.2, 0),
+            "1 other speaker told apart in 4 s; 0 lines split between two of them"
+        );
+        assert_eq!(
+            format_diarize_summary(2, 12.6, 3),
+            "2 other speakers told apart in 13 s; 3 lines split between two of them"
+        );
+        assert_eq!(
+            format_diarize_summary(0, 1.0, 0),
+            "0 other speakers told apart in 1 s; 0 lines split between two of them"
+        );
     }
 }

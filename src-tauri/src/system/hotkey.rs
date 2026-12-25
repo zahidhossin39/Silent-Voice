@@ -1113,8 +1113,10 @@ pub async fn process_audio_pipeline(
             // (well beyond any real transcription, including a cold model load),
             // scaled to clip length, so only a true hang trips it — then reset
             // the resident whisper-server (in case IT wedged) and recover to idle.
-            let clip_secs = clip.len() / crate::audio::capture::WHISPER_SAMPLE_RATE as usize;
-            let budget = std::time::Duration::from_secs(180 + clip_secs as u64 * 3);
+            let audio_secs = clip_audio_secs(clip.len());
+            let budget = std::time::Duration::from_secs(
+                180u64.saturating_add((audio_secs.ceil() as u64).saturating_mul(3)),
+            );
             let t_tail = std::time::Instant::now();
             let dispatch = whisper::transcribe_dispatch(
                 &app,
@@ -1132,16 +1134,9 @@ pub async fn process_audio_pipeline(
             );
             match tokio::time::timeout(budget, dispatch).await {
                 Ok(Ok(t)) => {
-                    let audio_secs = clip_secs as f64;
-                    let ms = t_tail.elapsed().as_millis();
-                    let ratio = if audio_secs > 0.0 {
-                        ms as f64 / (audio_secs * 1000.0)
-                    } else {
-                        0.0
-                    };
                     crate::logging::log_info(
                         "stt",
-                        &format!("tail: {audio_secs:.2}s audio, {ms}ms decode, ratio {ratio:.2}"),
+                        &format_tail_stats(clip.len(), t_tail.elapsed().as_millis()),
                     );
                     t
                 }
@@ -1430,9 +1425,41 @@ pub async fn process_audio_pipeline(
     go_idle(&app);
 }
 
+fn clip_audio_secs(sample_count: usize) -> f64 {
+    sample_count as f64 / crate::audio::capture::WHISPER_SAMPLE_RATE as f64
+}
+
+fn format_tail_stats(sample_count: usize, decode_ms: u128) -> String {
+    let audio_secs = clip_audio_secs(sample_count);
+    let ratio = if audio_secs > 0.0 {
+        decode_ms as f64 / (audio_secs * 1000.0)
+    } else {
+        0.0
+    };
+    format!("tail: {audio_secs:.2}s audio, {decode_ms}ms decode, ratio {ratio:.2}")
+}
+
 #[cfg(test)]
 mod tidy_tests {
-    use super::tidy_ai_output;
+    use super::{clip_audio_secs, format_tail_stats, tidy_ai_output};
+
+    #[test]
+    fn sub_second_clip_logs_real_duration_and_ratio() {
+        // 0.50 s at 16 kHz = 8000 samples (integer division used to yield 0.00s).
+        assert!((clip_audio_secs(8_000) - 0.5).abs() < 1e-9);
+        assert_eq!(
+            format_tail_stats(8_000, 250),
+            "tail: 0.50s audio, 250ms decode, ratio 0.50"
+        );
+        assert_eq!(
+            format_tail_stats(0, 100),
+            "tail: 0.00s audio, 100ms decode, ratio 0.00"
+        );
+        assert_eq!(
+            format_tail_stats(24_000, 300),
+            "tail: 1.50s audio, 300ms decode, ratio 0.20"
+        );
+    }
 
     // Multi-byte characters are the hazard here: the old guard measured BYTES
     // before slicing by CHARS, so these inputs sat one step from an underflow.
