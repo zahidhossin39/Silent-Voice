@@ -429,7 +429,7 @@ fn format_linux_diagnostics(
         .map(str::trim)
         .filter(|v| !v.is_empty())
         .unwrap_or("unknown");
-    let tools = ["wtype", "wl-paste", "xclip", "xprop"]
+    let tools = ["wtype", "wl-paste", "xclip", "xsel", "xprop"]
         .iter()
         .map(|t| format!("{t}={}", if has_tool(t) { "yes" } else { "no" }))
         .collect::<Vec<_>>()
@@ -2386,7 +2386,7 @@ mod tests {
         assert!(out.contains("display server: wayland\n"), "{out}");
         assert!(out.contains("desktop: Hyprland\n"), "{out}");
         assert!(
-            out.contains("linux tools: wtype=yes, wl-paste=yes, xclip=no, xprop=no\n"),
+            out.contains("linux tools: wtype=yes, wl-paste=yes, xclip=no, xsel=no, xprop=no\n"),
             "{out}"
         );
 
@@ -2399,7 +2399,7 @@ mod tests {
         assert!(x11.contains("display server: x11\n"), "{x11}");
         assert!(x11.contains("desktop: unknown\n"), "{x11}");
         assert!(
-            x11.contains("linux tools: wtype=no, wl-paste=no, xclip=yes, xprop=yes\n"),
+            x11.contains("linux tools: wtype=no, wl-paste=no, xclip=yes, xsel=no, xprop=yes\n"),
             "{x11}"
         );
 
@@ -2407,7 +2407,7 @@ mod tests {
         assert!(headless.contains("display server: unknown\n"), "{headless}");
         assert!(headless.contains("desktop: unknown\n"), "{headless}");
         assert!(
-            headless.contains("linux tools: wtype=no, wl-paste=no, xclip=no, xprop=no\n"),
+            headless.contains("linux tools: wtype=no, wl-paste=no, xclip=no, xsel=no, xprop=no\n"),
             "{headless}"
         );
     }

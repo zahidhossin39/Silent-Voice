@@ -50,12 +50,23 @@ fn piper_exe() -> PathBuf {
 }
 
 
-fn report(app: &AppHandle, msg: &str) {
+fn report_with_notice(app: &AppHandle, msg: &str, show_notice: bool) {
     crate::logging::log_error("tts", msg);
     let _ = app.emit("pipeline://error", msg.to_string());
-    // Also on screen: the dashboard is usually hidden or minimized to the tray,
-    // so without a floating notice a failed Read Aloud looks like a silent blue blink.
-    crate::system::notice::show(app, "Read aloud didn't work", msg, "");
+    // Hotkey/CLI Read Aloud usually runs with the dashboard hidden or minimized
+    // to the tray, so show a floating notice instead of a silent blue blink.
+    // Dashboard buttons (Preview / Test voice) already show the in-window banner.
+    if show_notice {
+        crate::system::notice::show(app, "Read aloud didn't work", msg, "");
+    }
+}
+
+fn report(app: &AppHandle, msg: &str) {
+    report_with_notice(app, msg, true);
+}
+
+fn report_quiet(app: &AppHandle, msg: &str) {
+    report_with_notice(app, msg, false);
 }
 
 /// Wait (up to ~400ms) until the user physically releases all modifier keys.
@@ -92,6 +103,17 @@ fn wait_modifiers_released() {
 }
 
 #[cfg(any(target_os = "linux", test))]
+#[derive(Debug, PartialEq, Eq)]
+enum SelectionOutcome {
+    /// Helper ran and returned text (may still be whitespace-only).
+    Text(String),
+    /// Helper ran and reported an empty/unavailable primary selection (or timed out).
+    Empty,
+    /// Helper binary is not installed on PATH.
+    NotInstalled,
+}
+
+#[cfg(any(target_os = "linux", test))]
 fn primary_selection_commands(wayland: bool) -> &'static [(&'static str, &'static [&'static str])] {
     const WAYLAND_CMDS: &[(&str, &[&str])] = &[
         ("wl-paste", &["--primary", "--no-newline"]),
@@ -106,35 +128,85 @@ fn primary_selection_commands(wayland: bool) -> &'static [(&'static str, &'stati
 }
 
 /// Try each Linux primary-selection helper in order and return the first
-/// non-empty trimmed result.
+/// non-empty trimmed result. On Wayland, if `wl-paste` IS installed and reports
+/// an empty selection, stop immediately instead of falling through to X11
+/// `xclip`/`xsel` (which would read stale text from an older XWayland window).
 #[cfg(any(target_os = "linux", test))]
 fn read_primary_selection_with<F>(wayland: bool, mut run: F) -> Option<String>
 where
-    F: FnMut(&str, &[&str]) -> Option<String>,
+    F: FnMut(&str, &[&str]) -> SelectionOutcome,
 {
     for &(program, args) in primary_selection_commands(wayland) {
-        if let Some(raw) = run(program, args) {
-            let trimmed = raw.trim();
-            if !trimmed.is_empty() {
-                return Some(trimmed.to_string());
+        match run(program, args) {
+            SelectionOutcome::Text(raw) => {
+                let trimmed = raw.trim();
+                if !trimmed.is_empty() {
+                    return Some(trimmed.to_string());
+                }
+                if wayland && program == "wl-paste" {
+                    return None;
+                }
             }
+            SelectionOutcome::Empty => {
+                if wayland && program == "wl-paste" {
+                    return None;
+                }
+            }
+            SelectionOutcome::NotInstalled => {}
         }
     }
     None
 }
 
 #[cfg(target_os = "linux")]
-fn run_selection_cmd(program: &str, args: &[&str]) -> Option<String> {
-    let output = Command::new(program)
+fn run_selection_cmd(program: &str, args: &[&str]) -> SelectionOutcome {
+    use std::io::Read;
+    use std::time::Instant;
+
+    let mut child = match Command::new(program)
         .args(args)
         .stdin(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
+        .spawn()
+    {
+        Ok(c) => c,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return SelectionOutcome::NotInstalled;
+        }
+        Err(_) => return SelectionOutcome::Empty,
+    };
+
+    // Bounded wait: an unresponsive selection owner must never freeze the blue
+    // pill forever.
+    let deadline = Instant::now() + Duration::from_millis(500);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return SelectionOutcome::Empty;
+                }
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return SelectionOutcome::Empty;
+            }
+        }
+    };
+
+    if !status.success() {
+        return SelectionOutcome::Empty;
     }
-    Some(String::from_utf8_lossy(&output.stdout).into_owned())
+    let mut buf = Vec::new();
+    if let Some(mut stdout) = child.stdout.take() {
+        let _ = stdout.read_to_end(&mut buf);
+    }
+    SelectionOutcome::Text(String::from_utf8_lossy(&buf).into_owned())
 }
 
 #[cfg(target_os = "linux")]
@@ -237,7 +309,7 @@ pub fn read_selection(app: &AppHandle) {
             let _ = app.emit("tts://state", "idle");
             return;
         }
-        spawn_playback(&app, voice, text);
+        spawn_playback(&app, voice, text, true);
     });
 }
 
@@ -257,10 +329,10 @@ pub fn speak_text(app: &AppHandle, text: String, voice_id: Option<String>) {
     let voice_id = voice_to_speak(voice_id, active);
     let voice = if voice_id.is_empty() { None } else { resolve_voice(&voice_id) };
     let Some(voice) = voice else {
-        report(app, "No voice downloaded — pick one in Model Store → Text-to-Speech.");
+        report_quiet(app, "No voice downloaded — pick one in Model Store → Text-to-Speech.");
         return;
     };
-    spawn_playback(app, voice, text);
+    spawn_playback(app, voice, text, false);
 }
 
 /// The voice a sample plays in: the one asked for (a Model Store row), else the active one.
@@ -281,7 +353,7 @@ mod voice_tests {
 
 #[cfg(test)]
 mod primary_selection_tests {
-    use super::{primary_selection_commands, read_primary_selection_with};
+    use super::{primary_selection_commands, read_primary_selection_with, SelectionOutcome};
 
     #[test]
     fn wayland_tries_wl_paste_first_then_x11_fallbacks() {
@@ -307,8 +379,8 @@ mod primary_selection_tests {
         let res = read_primary_selection_with(true, |prog, _| {
             called.push(prog.to_string());
             match prog {
-                "wl-paste" => Some("  hello world \n".into()),
-                _ => Some("should not run".into()),
+                "wl-paste" => SelectionOutcome::Text("  hello world \n".into()),
+                _ => SelectionOutcome::Text("should not run".into()),
             }
         });
         assert_eq!(res.as_deref(), Some("hello world"));
@@ -316,15 +388,42 @@ mod primary_selection_tests {
     }
 
     #[test]
-    fn falls_through_when_first_helper_missing_or_whitespace() {
+    fn wayland_stops_when_wl_paste_reports_empty_instead_of_reading_stale_x11() {
         let mut called = Vec::new();
         let res = read_primary_selection_with(true, |prog, _| {
             called.push(prog.to_string());
             match prog {
-                "wl-paste" => Some("   \n\t ".into()),
-                "xclip" => None,
-                "xsel" => Some("selected on xsel".into()),
-                _ => None,
+                "wl-paste" => SelectionOutcome::Empty,
+                "xclip" => SelectionOutcome::Text("stale xwayland selection".into()),
+                _ => SelectionOutcome::Empty,
+            }
+        });
+        assert_eq!(res, None);
+        assert_eq!(called, vec!["wl-paste"]);
+
+        let mut called_ws = Vec::new();
+        let res_ws = read_primary_selection_with(true, |prog, _| {
+            called_ws.push(prog.to_string());
+            match prog {
+                "wl-paste" => SelectionOutcome::Text("   \n\t ".into()),
+                "xclip" => SelectionOutcome::Text("stale xwayland selection".into()),
+                _ => SelectionOutcome::Empty,
+            }
+        });
+        assert_eq!(res_ws, None);
+        assert_eq!(called_ws, vec!["wl-paste"]);
+    }
+
+    #[test]
+    fn falls_through_only_when_wl_paste_is_not_installed() {
+        let mut called = Vec::new();
+        let res = read_primary_selection_with(true, |prog, _| {
+            called.push(prog.to_string());
+            match prog {
+                "wl-paste" => SelectionOutcome::NotInstalled,
+                "xclip" => SelectionOutcome::NotInstalled,
+                "xsel" => SelectionOutcome::Text("selected on xsel".into()),
+                _ => SelectionOutcome::Empty,
             }
         });
         assert_eq!(res.as_deref(), Some("selected on xsel"));
@@ -333,10 +432,10 @@ mod primary_selection_tests {
 
     #[test]
     fn returns_none_when_all_helpers_fail_or_empty() {
-        let res = read_primary_selection_with(false, |_, _| None);
+        let res = read_primary_selection_with(false, |_, _| SelectionOutcome::Empty);
         assert_eq!(res, None);
 
-        let res = read_primary_selection_with(true, |_, _| Some("  ".into()));
+        let res = read_primary_selection_with(true, |_, _| SelectionOutcome::NotInstalled);
         assert_eq!(res, None);
     }
 }
@@ -369,7 +468,7 @@ fn resolve_voice(voice_id: &str) -> Option<Voice> {
     Some(Voice::Sherpa { dir, model })
 }
 
-fn spawn_playback(app: &AppHandle, voice: Voice, text: String) {
+fn spawn_playback(app: &AppHandle, voice: Voice, text: String, show_notice: bool) {
     let state = app.state::<AppState>();
     // Register a fresh cancel channel (replacing any stale one).
     let (tx, rx) = std::sync::mpsc::channel::<TtsCmd>();
@@ -388,7 +487,7 @@ fn spawn_playback(app: &AppHandle, voice: Voice, text: String) {
         paused.store(false, Ordering::SeqCst);
         let _ = app.emit("tts://state", "idle");
         if let Err(e) = result {
-            report(&app, &format!("Read aloud failed: {e}"));
+            report_with_notice(&app, &format!("Read aloud failed: {e}"), show_notice);
         }
     });
 }

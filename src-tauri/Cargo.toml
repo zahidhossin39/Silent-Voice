@@ -61,6 +61,12 @@ urlencoding = "2"
 rmcp = { version = "3.11", features = ["server", "macros", "transport-io"] }
 schemars = "1"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# Native Wayland clipboard + primary selection (without this, arboard falls back
+# to X11 only, which fails on pure Wayland and loses the clipboard on drop when
+# no X11 clipboard manager is running).
+arboard = { version = "3.4", features = ["wayland-data-control"] }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 # Accessibility FFI (system/ax.rs). Already in the tree via enigo/arboard.
 core-foundation = "0.10"

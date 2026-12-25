@@ -927,10 +927,7 @@ mod chunk_tests {
 
 /// The punctuation model is English-only.
 pub(crate) fn english_text(language: &str, model_id: &str) -> bool {
-    language.starts_with("en")
-        || model_id == "parakeet-tdt-0.6b-v2"
-        || model_id.starts_with("moonshine")
-        || model_id.ends_with(".en")
+    language.starts_with("en") || crate::models::registry::is_english_only_model(model_id)
 }
 
 fn join_parts(a: &str, b: &str) -> String {

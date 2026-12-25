@@ -87,6 +87,22 @@ fn should_restore_clipboard(wayland_fallback: bool, clipboard_still_ours: bool) 
     !wayland_fallback && clipboard_still_ours
 }
 
+/// Keep one persistent `arboard::Clipboard` handle alive on Linux.
+/// When `arboard` falls back to its X11 backend, dropping the last `Clipboard`
+/// handle destroys the X11 selection-owner window and exits its serving thread
+/// (`arboard::platform::linux::x11::Clipboard::drop`), wiping the clipboard
+/// immediately on setups without a separate X11 clipboard manager.
+#[cfg(target_os = "linux")]
+fn with_linux_clipboard<R>(f: impl FnOnce(&mut Clipboard) -> Result<R, String>) -> Result<R, String> {
+    use std::sync::Mutex;
+    static LINUX_CLIPBOARD: Mutex<Option<Clipboard>> = Mutex::new(None);
+    let mut guard = LINUX_CLIPBOARD.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.is_none() {
+        *guard = Some(Clipboard::new().map_err(|e| e.to_string())?);
+    }
+    f(guard.as_mut().expect("clipboard initialized"))
+}
+
 /// Copy `text` to the clipboard, simulate the paste shortcut at the current
 /// cursor, then restore the previous clipboard contents.
 ///
@@ -126,44 +142,69 @@ pub fn paste_at_cursor(text: &str) -> Result<(), String> {
     #[cfg(not(target_os = "linux"))]
     let wayland_fallback = false;
 
-    // Windows: snapshot EVERY format (images, copied files, rich text), not just
-    // text, so a dictation never wipes a copied screenshot or file.
-    #[cfg(windows)]
-    let original = win_clip::save();
-    let mut clipboard = Clipboard::new().map_err(|e| e.to_string())?;
-    #[cfg(not(windows))]
-    let original = if wayland_fallback {
-        None
-    } else {
-        clipboard.get_text().ok()
-    };
+    #[cfg(target_os = "linux")]
+    {
+        let original = if wayland_fallback {
+            None
+        } else {
+            with_linux_clipboard(|c| Ok(c.get_text().ok()))?
+        };
+        with_linux_clipboard(|c| c.set_text(text.to_string()).map_err(|e| e.to_string()))?;
 
-    clipboard
-        .set_text(text.to_string())
-        .map_err(|e| e.to_string())?;
+        thread::sleep(Duration::from_millis(50));
+        press_shortcut('v')?;
 
-    thread::sleep(Duration::from_millis(50));
-    press_shortcut('v')?;
-
-    // Restore the user's original clipboard after the paste lands — but only if
-    // the clipboard still holds OUR text and we're not on the Wayland Ctrl+V
-    // fallback path. If the user copied something new during the paste window,
-    // restoring our saved copy would clobber their fresh one.
-    thread::sleep(Duration::from_millis(250));
-    let still_ours = clipboard.get_text().ok().as_deref() == Some(text);
-    drop(clipboard);
-    if should_restore_clipboard(wayland_fallback, still_ours) {
-        #[cfg(windows)]
-        if !original.is_empty() {
-            win_clip::restore(&original);
+        if !wayland_fallback {
+            thread::sleep(Duration::from_millis(250));
+            let still_ours = with_linux_clipboard(|c| Ok(c.get_text().ok().as_deref() == Some(text)))
+                .unwrap_or(false);
+            if should_restore_clipboard(wayland_fallback, still_ours) {
+                if let Some(original_text) = original {
+                    let _ = with_linux_clipboard(|c| {
+                        c.set_text(original_text).map_err(|e| e.to_string())
+                    });
+                }
+            }
         }
-        #[cfg(not(windows))]
-        if let Some(original_text) = original {
-            let _ = Clipboard::new().and_then(|mut c| c.set_text(original_text));
-        }
+        return Ok(());
     }
 
-    Ok(())
+    // Windows: snapshot EVERY format (images, copied files, rich text), not just
+    // text, so a dictation never wipes a copied screenshot or file.
+    #[cfg(not(target_os = "linux"))]
+    {
+        #[cfg(windows)]
+        let original = win_clip::save();
+        let mut clipboard = Clipboard::new().map_err(|e| e.to_string())?;
+        #[cfg(not(windows))]
+        let original = clipboard.get_text().ok();
+
+        clipboard
+            .set_text(text.to_string())
+            .map_err(|e| e.to_string())?;
+
+        thread::sleep(Duration::from_millis(50));
+        press_shortcut('v')?;
+
+        // Restore the user's original clipboard after the paste lands — but only if
+        // the clipboard still holds OUR text. If the user copied something new during
+        // the paste window, restoring our saved copy would clobber their fresh one.
+        thread::sleep(Duration::from_millis(250));
+        let still_ours = clipboard.get_text().ok().as_deref() == Some(text);
+        drop(clipboard);
+        if should_restore_clipboard(wayland_fallback, still_ours) {
+            #[cfg(windows)]
+            if !original.is_empty() {
+                win_clip::restore(&original);
+            }
+            #[cfg(not(windows))]
+            if let Some(original_text) = original {
+                let _ = Clipboard::new().and_then(|mut c| c.set_text(original_text));
+            }
+        }
+
+        Ok(())
+    }
 }
 
 /// Raw save/restore of every clipboard format, so non-text content survives.
@@ -315,8 +356,15 @@ pub(crate) mod win_clip {
 /// Put text on the clipboard WITHOUT pasting. Used when a safety guard blocks
 /// an automatic paste, so the user can paste it themselves with Ctrl+V.
 pub fn set_clipboard(text: &str) -> Result<(), String> {
-    let mut clipboard = Clipboard::new().map_err(|e| e.to_string())?;
-    clipboard.set_text(text.to_string()).map_err(|e| e.to_string())
+    #[cfg(target_os = "linux")]
+    {
+        return with_linux_clipboard(|c| c.set_text(text.to_string()).map_err(|e| e.to_string()));
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let mut clipboard = Clipboard::new().map_err(|e| e.to_string())?;
+        clipboard.set_text(text.to_string()).map_err(|e| e.to_string())
+    }
 }
 
 #[cfg(test)]

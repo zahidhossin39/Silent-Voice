@@ -365,3 +365,49 @@ pub fn gector_installed() -> bool {
         && dir.join("verb-form-vocab.txt").exists()
 }
 
+/// True when a local STT model only transcribes English (catalog models,
+/// quantized `.en-*` variants, and Hugging Face `.en.bin` downloads).
+pub fn is_english_only_model(model_id: &str) -> bool {
+    let id = model_id.trim().to_ascii_lowercase();
+    id.ends_with(".en")
+        || id.ends_with("-en")
+        || id.contains(".en.")
+        || id.contains(".en-")
+        || id == "parakeet-tdt-0.6b-v2"
+        || id.starts_with("moonshine")
+        || id.starts_with("distil-")
+}
+
+#[cfg(test)]
+mod english_model_tests {
+    use super::is_english_only_model;
+
+    #[test]
+    fn recognizes_english_only_catalog_quantized_and_hf_models() {
+        for id in [
+            "tiny.en",
+            "base.en",
+            "small.en-q5_1",
+            "hf--ggerganov--whisper.cpp--ggml-small.en.bin",
+            "parakeet-tdt-0.6b-v2",
+            "moonshine-base-en",
+            "moonshine-tiny-en",
+            "distil-large-v3.5",
+        ] {
+            assert!(is_english_only_model(id), "expected English-only: {id}");
+        }
+        for id in [
+            "base",
+            "small",
+            "large-v3-turbo",
+            "parakeet-tdt-0.6b-v3",
+            "sense-voice-small",
+            "bangla-small",
+            "hf--ggerganov--whisper.cpp--ggml-small.bin",
+        ] {
+            assert!(!is_english_only_model(id), "expected multilingual: {id}");
+        }
+    }
+}
+
+

@@ -22,8 +22,6 @@ pub async fn transcribe_dispatch(
     stt_api_key: &str,
     stt_cloud_model: &str,
 ) -> Result<String, String> {
-    let stt_state = app.state::<crate::AppState>();
-    let _stt_gate = stt_state.stt_gate.lock().await;
     if stt_source == "cloud" {
         if stt_base_url.is_empty() || stt_cloud_model.is_empty() {
             return Err(
@@ -109,6 +107,12 @@ pub async fn transcribe(
     use_vocabulary: bool,
     use_gpu: bool,
 ) -> Result<String, String> {
+    // Serialize local recognizer access (sherpa-onnx takes one caller at a
+    // time; whisper/llama share the GPU). Kept inside `transcribe()` so Cloud
+    // HTTP requests and 429 retry sleeps never block local dictation.
+    let stt_state = app.state::<crate::AppState>();
+    let _stt_gate = stt_state.stt_gate.lock().await;
+
     // Unselect in Model Store leaves no model; Transcribe and the Notetaker
     // land here and would otherwise say "model '' is not downloaded".
     if model_id.trim().is_empty() {
@@ -246,21 +250,10 @@ fn is_explicit_non_english(language: &str) -> bool {
     !(lower == "en" || lower.starts_with("en-") || lower.starts_with("en_"))
 }
 
-/// True when a local STT model only transcribes English (matching `hotkey::english_text`
-/// and `catalog.ts`).
-fn is_english_only_model(model_id: &str) -> bool {
-    let id = model_id.trim();
-    id.ends_with(".en")
-        || id.ends_with("-en")
-        || id == "parakeet-tdt-0.6b-v2"
-        || id.starts_with("moonshine")
-        || id.starts_with("distil-")
-}
-
 /// Refuse to fall back from Cloud STT to an English-only local model when the
 /// user explicitly selected a non-English language (e.g. Bengali `bn`).
 fn local_fallback_skip_reason(model_id: &str, language: &str) -> Option<String> {
-    if is_explicit_non_english(language) && is_english_only_model(model_id) {
+    if is_explicit_non_english(language) && registry::is_english_only_model(model_id) {
         Some(format!(
             "Local fallback skipped because '{model_id}' is English-only and the selected language is '{language}'."
         ))

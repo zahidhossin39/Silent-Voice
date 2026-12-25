@@ -260,17 +260,35 @@ fn stt_status_is_retryable(code: reqwest::StatusCode) -> bool {
     code.as_u16() == 429 || code.is_server_error()
 }
 
-/// Extract a retry delay from an HTTP `Retry-After` header (seconds) or a
+#[derive(Debug, PartialEq, Eq)]
+enum RetryHint {
+    /// Server asked us to wait a short, retryable duration.
+    Wait(Duration),
+    /// Server asked us to wait longer than `STT_RETRY_MAX_SECS` (e.g. daily quota);
+    /// fail fast instead of hammering a locked-out endpoint.
+    TooLong,
+    /// No parseable `Retry-After` header or body hint.
+    None,
+}
+
+/// Extract a retry hint from an HTTP `Retry-After` header (seconds) or a
 /// `"try again in <N>s"` / `"try again in <N.N>s"` hint in the 429 body.
-/// Clamped to `1s..=15s` plus a small buffer so we don't fire right before the
-/// provider's rate-limit window resets.
-fn parse_retry_delay(retry_after_header: Option<&str>, body: &str) -> Option<Duration> {
-    let secs = retry_after_header
+/// Waits up to `STT_RETRY_MAX_SECS` (15s) are clamped up to 1s + a 250ms
+/// buffer; longer waits return `RetryHint::TooLong` so we fail fast instead of
+/// burning 45s retrying a daily quota limit.
+fn parse_retry_hint(retry_after_header: Option<&str>, body: &str) -> RetryHint {
+    let Some(secs) = retry_after_header
         .and_then(parse_retry_after_seconds)
-        .or_else(|| parse_body_retry_seconds(body))?;
-    let clamped = secs.clamp(STT_RETRY_MIN_SECS, STT_RETRY_MAX_SECS);
+        .or_else(|| parse_body_retry_seconds(body))
+    else {
+        return RetryHint::None;
+    };
+    if secs > STT_RETRY_MAX_SECS {
+        return RetryHint::TooLong;
+    }
+    let clamped = secs.max(STT_RETRY_MIN_SECS);
     let ms = (clamped * 1000.0).round() as u64 + STT_RETRY_BUFFER_MS;
-    Some(Duration::from_millis(ms))
+    RetryHint::Wait(Duration::from_millis(ms))
 }
 
 fn parse_retry_after_seconds(header: &str) -> Option<f64> {
@@ -321,8 +339,12 @@ fn stt_retry_delay(
         return None;
     }
     if code.as_u16() == 429 {
-        if let Some(delay) = parse_retry_delay(retry_after_header, body) {
-            return (attempt < STT_429_GUIDED_MAX_RETRIES).then_some(delay);
+        match parse_retry_hint(retry_after_header, body) {
+            RetryHint::Wait(delay) => {
+                return (attempt < STT_429_GUIDED_MAX_RETRIES).then_some(delay);
+            }
+            RetryHint::TooLong => return None,
+            RetryHint::None => {}
         }
     }
     STT_RETRY_DELAYS_MS
@@ -527,59 +549,63 @@ mod tests {
     fn parses_retry_after_header_and_body_delays_with_clamping() {
         // Retry-After header (seconds) + 250ms buffer.
         assert_eq!(
-            parse_retry_delay(Some("6"), ""),
-            Some(Duration::from_millis(6250))
+            parse_retry_hint(Some("6"), ""),
+            RetryHint::Wait(Duration::from_millis(6250))
         );
         // Header takes precedence over body.
         assert_eq!(
-            parse_retry_delay(Some("4"), "Please try again in 10s."),
-            Some(Duration::from_millis(4250))
+            parse_retry_hint(Some("4"), "Please try again in 10s."),
+            RetryHint::Wait(Duration::from_millis(4250))
         );
         // Groq body format (integer and decimal seconds).
         assert_eq!(
-            parse_retry_delay(
+            parse_retry_hint(
                 None,
                 r#"{"error":{"message":"Rate limit reached on RPM. Please try again in 6s."}}"#
             ),
-            Some(Duration::from_millis(6250))
+            RetryHint::Wait(Duration::from_millis(6250))
         );
         assert_eq!(
-            parse_retry_delay(None, "Please try again in 2.5s."),
-            Some(Duration::from_millis(2750))
+            parse_retry_hint(None, "Please try again in 2.5s."),
+            RetryHint::Wait(Duration::from_millis(2750))
         );
         // Non-numeric Retry-After (e.g. HTTP-date) falls back to body.
         assert_eq!(
-            parse_retry_delay(
+            parse_retry_hint(
                 Some("Wed, 21 Oct 2015 07:28:00 GMT"),
                 "Please try again in 3s."
             ),
-            Some(Duration::from_millis(3250))
+            RetryHint::Wait(Duration::from_millis(3250))
         );
-        // Clamping: sub-1s clamps up to 1s + buffer; >15s clamps down to 15s + buffer.
+        // Sub-1s clamps up to 1s + buffer.
         assert_eq!(
-            parse_retry_delay(Some("0"), ""),
-            Some(Duration::from_millis(1250))
-        );
-        assert_eq!(
-            parse_retry_delay(None, "Please try again in 0.2s."),
-            Some(Duration::from_millis(1250))
+            parse_retry_hint(Some("0"), ""),
+            RetryHint::Wait(Duration::from_millis(1250))
         );
         assert_eq!(
-            parse_retry_delay(None, "Please try again in 500ms."),
-            Some(Duration::from_millis(1250))
+            parse_retry_hint(None, "Please try again in 0.2s."),
+            RetryHint::Wait(Duration::from_millis(1250))
         );
         assert_eq!(
-            parse_retry_delay(Some("45"), ""),
-            Some(Duration::from_millis(15250))
+            parse_retry_hint(None, "Please try again in 500ms."),
+            RetryHint::Wait(Duration::from_millis(1250))
+        );
+        // Waits over 15s (e.g. daily quota) fail fast instead of burning retries.
+        assert_eq!(parse_retry_hint(Some("45"), ""), RetryHint::TooLong);
+        assert_eq!(parse_retry_hint(None, "Please try again in 30s."), RetryHint::TooLong);
+        assert_eq!(parse_retry_hint(None, "Please try again in 14m32s."), RetryHint::TooLong);
+        assert_eq!(
+            stt_retry_delay(StatusCode::TOO_MANY_REQUESTS, Some("45"), "", 0),
+            None
         );
         assert_eq!(
-            parse_retry_delay(None, "Please try again in 30s."),
-            Some(Duration::from_millis(15250))
+            stt_retry_delay(StatusCode::TOO_MANY_REQUESTS, None, "Please try again in 14m32s.", 0),
+            None
         );
         // Missing or unparseable returns None.
-        assert_eq!(parse_retry_delay(None, "rate limited"), None);
-        assert_eq!(parse_retry_delay(Some("-2"), "try again later"), None);
-        assert_eq!(parse_retry_delay(Some("NaN"), ""), None);
+        assert_eq!(parse_retry_hint(None, "rate limited"), RetryHint::None);
+        assert_eq!(parse_retry_hint(Some("-2"), "try again later"), RetryHint::None);
+        assert_eq!(parse_retry_hint(Some("NaN"), ""), RetryHint::None);
     }
 
     #[test]

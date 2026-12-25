@@ -181,34 +181,52 @@ fn is_wayland_session() -> bool {
     std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty())
 }
 
+/// Resolve Wayland foreground info from native compositor output first.
+/// When Hyprland or Sway is active and its CLI succeeded, trust its answer
+/// even if `None` (empty workspace) instead of falling through to stale X11
+/// `xprop` windows from another workspace.
+#[cfg(any(target_os = "linux", test))]
+fn resolve_wayland_foreground(
+    hyprland_out: Option<&str>,
+    sway_out: Option<&str>,
+    xprop_fallback: impl FnOnce() -> Option<LinuxWindowInfo>,
+) -> Option<LinuxWindowInfo> {
+    if let Some(out) = hyprland_out {
+        return parse_hyprland_active_window(out);
+    }
+    if let Some(out) = sway_out {
+        return parse_sway_focused_node(out);
+    }
+    xprop_fallback()
+}
+
 /// On Wayland, query the active compositor natively (Hyprland, Sway) before
 /// touching `xprop`. If neither compositor is active, only accept an `xprop`
 /// result when `WM_CLASS` is actually present — rejecting XWayland's stuck
 /// dummy window ID (`0x200000` / `2097152`) that has no `WM_CLASS`.
 #[cfg(target_os = "linux")]
 fn wayland_foreground() -> Option<LinuxWindowInfo> {
-    if std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some_and(|v| !v.is_empty()) {
-        if let Some(info) = run_cmd("hyprctl", &["activewindow", "-j"])
-            .and_then(|out| parse_hyprland_active_window(&out))
-        {
-            return Some(info);
-        }
-    }
-    if std::env::var_os("SWAYSOCK").is_some_and(|v| !v.is_empty()) {
-        if let Some(info) = run_cmd("swaymsg", &["-t", "get_tree"])
-            .and_then(|out| parse_sway_focused_node(&out))
-        {
-            return Some(info);
-        }
-    }
-    let active_win = run_cmd("xprop", &["-root", "_NET_ACTIVE_WINDOW"])?;
-    let win_id = parse_xprop_active_window_token(&active_win)?;
-    let wm_class = run_cmd("xprop", &["-id", win_id, "WM_CLASS"])?;
-    let app = parse_xprop_wm_class(&wm_class)?;
-    let hwnd = parse_hex_window_id(win_id).unwrap_or(0);
-    Some(LinuxWindowInfo {
-        app: Some(app),
-        hwnd,
+    let hyprland_out = std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE")
+        .is_some_and(|v| !v.is_empty())
+        .then(|| run_cmd("hyprctl", &["activewindow", "-j"]))
+        .flatten();
+    let sway_out = if hyprland_out.is_none()
+        && std::env::var_os("SWAYSOCK").is_some_and(|v| !v.is_empty())
+    {
+        run_cmd("swaymsg", &["-t", "get_tree"])
+    } else {
+        None
+    };
+    resolve_wayland_foreground(hyprland_out.as_deref(), sway_out.as_deref(), || {
+        let active_win = run_cmd("xprop", &["-root", "_NET_ACTIVE_WINDOW"])?;
+        let win_id = parse_xprop_active_window_token(&active_win)?;
+        let wm_class = run_cmd("xprop", &["-id", win_id, "WM_CLASS"])?;
+        let app = parse_xprop_wm_class(&wm_class)?;
+        let hwnd = parse_hex_window_id(win_id).unwrap_or(0);
+        Some(LinuxWindowInfo {
+            app: Some(app),
+            hwnd,
+        })
     })
 }
 
@@ -445,5 +463,24 @@ mod tests {
         );
         assert_eq!(parse_xprop_wm_class("WM_CLASS:  not found.\n"), None);
         assert_eq!(parse_xprop_wm_class("WM_CLASS(STRING) = \"\", \"\"\n"), None);
+    }
+
+    #[test]
+    fn empty_hyprland_or_sway_workspace_does_not_fall_through_to_xprop() {
+        let mut xprop_called = false;
+        let res = resolve_wayland_foreground(Some("{}"), None, || {
+            xprop_called = true;
+            Some(LinuxWindowInfo { app: Some("code".into()), hwnd: 0x123 })
+        });
+        assert_eq!(res, None);
+        assert!(!xprop_called, "Hyprland empty workspace should not fall through to xprop");
+
+        let empty_sway = r#"{"id":1,"type":"root","focused":false,"nodes":[{"id":5,"type":"workspace","focused":true,"nodes":[],"floating_nodes":[]}],"floating_nodes":[]}"#;
+        let res = resolve_wayland_foreground(None, Some(empty_sway), || {
+            xprop_called = true;
+            Some(LinuxWindowInfo { app: Some("code".into()), hwnd: 0x123 })
+        });
+        assert_eq!(res, None);
+        assert!(!xprop_called, "Sway empty workspace should not fall through to xprop");
     }
 }
