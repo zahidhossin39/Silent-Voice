@@ -43,10 +43,18 @@ pub async fn transcribe_dispatch(
             Ok(t) => Ok(t),
             // Cloud failed (rate limit, outage, bad key…). If a local model is
             // downloaded, transcribe with it instead so the user never loses
-            // their words — and tell them what happened.
+            // their words — unless the local model is English-only and the user
+            // explicitly chose a non-English language.
             Err(cloud_err) => {
                 // Any downloaded engine counts (Parakeet, Moonshine, SenseVoice…), not only Whisper .bin files.
                 if registry::stt_installed(model_id) {
+                    if let Some(reason) = local_fallback_skip_reason(model_id, language) {
+                        crate::logging::log_error(
+                            "stt",
+                            &format!("cloud STT failed; {reason} ({cloud_err})"),
+                        );
+                        return Err(format!("{cloud_err} {reason}"));
+                    }
                     crate::logging::log_error(
                         "stt",
                         &format!("cloud STT failed, falling back to local '{model_id}': {cloud_err}"),
@@ -129,7 +137,7 @@ pub async fn transcribe(
             crate::logging::log_info(
                 "stt",
                 &format!(
-                    "model '{model_id}' runs on sherpa-onnx, which ignores the language setting —                      '{language}' not applied"
+                    "model '{model_id}' runs on sherpa-onnx, which ignores the language setting — '{language}' not applied"
                 ),
             );
         }
@@ -225,6 +233,40 @@ pub async fn transcribe(
 
     let text = String::from_utf8_lossy(&output.stdout);
     Ok(clean_output(&text))
+}
+
+/// True when the user explicitly selected a non-English language (i.e. not
+/// empty, `"auto"`, or English `"en"` / `"en-*"`).
+fn is_explicit_non_english(language: &str) -> bool {
+    let lang = language.trim();
+    if lang.is_empty() || lang.eq_ignore_ascii_case("auto") {
+        return false;
+    }
+    let lower = lang.to_ascii_lowercase();
+    !(lower == "en" || lower.starts_with("en-") || lower.starts_with("en_"))
+}
+
+/// True when a local STT model only transcribes English (matching `hotkey::english_text`
+/// and `catalog.ts`).
+fn is_english_only_model(model_id: &str) -> bool {
+    let id = model_id.trim();
+    id.ends_with(".en")
+        || id.ends_with("-en")
+        || id == "parakeet-tdt-0.6b-v2"
+        || id.starts_with("moonshine")
+        || id.starts_with("distil-")
+}
+
+/// Refuse to fall back from Cloud STT to an English-only local model when the
+/// user explicitly selected a non-English language (e.g. Bengali `bn`).
+fn local_fallback_skip_reason(model_id: &str, language: &str) -> Option<String> {
+    if is_explicit_non_english(language) && is_english_only_model(model_id) {
+        Some(format!(
+            "Local fallback skipped because '{model_id}' is English-only and the selected language is '{language}'."
+        ))
+    } else {
+        None
+    }
 }
 
 /// Whisper takes the custom vocabulary as an initial prompt, and the prompt's
@@ -468,6 +510,42 @@ pub async fn preload(app: &AppHandle) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn skips_english_only_local_fallback_for_non_english_language() {
+        for model in [
+            "tiny.en",
+            "base.en",
+            "small.en",
+            "parakeet-tdt-0.6b-v2",
+            "moonshine-base-en",
+            "moonshine-tiny-en",
+            "distil-large-v3.5",
+        ] {
+            let reason = local_fallback_skip_reason(model, "bn");
+            assert!(
+                reason.as_deref().is_some_and(|r| r.contains(model) && r.contains("English-only") && r.contains("bn")),
+                "expected skip for {model} with bn, got {reason:?}"
+            );
+            // English, auto, and empty language still allow fallback.
+            assert_eq!(local_fallback_skip_reason(model, "en"), None, "{model} + en");
+            assert_eq!(local_fallback_skip_reason(model, "en-US"), None, "{model} + en-US");
+            assert_eq!(local_fallback_skip_reason(model, "auto"), None, "{model} + auto");
+            assert_eq!(local_fallback_skip_reason(model, ""), None, "{model} + empty");
+        }
+
+        // Multilingual local models still allow fallback for non-English languages.
+        for model in [
+            "base",
+            "small",
+            "large-v3-turbo",
+            "parakeet-tdt-0.6b-v3",
+            "sense-voice-small",
+            "bangla-small",
+        ] {
+            assert_eq!(local_fallback_skip_reason(model, "bn"), None, "{model} + bn");
+        }
+    }
 
     // Review #49: the cloud request carried the vocabulary with the toggle off.
     #[test]
