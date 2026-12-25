@@ -53,6 +53,9 @@ fn piper_exe() -> PathBuf {
 fn report(app: &AppHandle, msg: &str) {
     crate::logging::log_error("tts", msg);
     let _ = app.emit("pipeline://error", msg.to_string());
+    // Also on screen: the dashboard is usually hidden or minimized to the tray,
+    // so without a floating notice a failed Read Aloud looks like a silent blue blink.
+    crate::system::notice::show(app, "Read aloud didn't work", msg, "");
 }
 
 /// Wait (up to ~400ms) until the user physically releases all modifier keys.
@@ -82,10 +85,74 @@ fn wait_modifiers_released() {
 }
 
 #[cfg(not(windows))]
-fn wait_modifiers_released() {}
+fn wait_modifiers_released() {
+    // We don't poll raw key state on Unix, so give the user's fingers a brief
+    // moment to release the TTS hotkey modifiers before sending synthetic Ctrl/Cmd+C.
+    std::thread::sleep(Duration::from_millis(240));
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn primary_selection_commands(wayland: bool) -> &'static [(&'static str, &'static [&'static str])] {
+    const WAYLAND_CMDS: &[(&str, &[&str])] = &[
+        ("wl-paste", &["--primary", "--no-newline"]),
+        ("xclip", &["-o", "-selection", "primary"]),
+        ("xsel", &["-o", "-p"]),
+    ];
+    const X11_CMDS: &[(&str, &[&str])] = &[
+        ("xclip", &["-o", "-selection", "primary"]),
+        ("xsel", &["-o", "-p"]),
+    ];
+    if wayland { WAYLAND_CMDS } else { X11_CMDS }
+}
+
+/// Try each Linux primary-selection helper in order and return the first
+/// non-empty trimmed result.
+#[cfg(any(target_os = "linux", test))]
+fn read_primary_selection_with<F>(wayland: bool, mut run: F) -> Option<String>
+where
+    F: FnMut(&str, &[&str]) -> Option<String>,
+{
+    for &(program, args) in primary_selection_commands(wayland) {
+        if let Some(raw) = run(program, args) {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "linux")]
+fn run_selection_cmd(program: &str, args: &[&str]) -> Option<String> {
+    let output = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+#[cfg(target_os = "linux")]
+fn read_primary_selection() -> Option<String> {
+    let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty());
+    read_primary_selection_with(wayland, run_selection_cmd)
+}
 
 /// Copy the current selection via Ctrl+C without clobbering the clipboard.
 fn copy_selection() -> Result<String, String> {
+    // On Linux (especially Wayland, where synthetic Ctrl+C is blocked for native
+    // windows), highlighted text lives in the primary selection. Reading it
+    // directly avoids synthetic keystrokes and leaves the clipboard untouched.
+    #[cfg(target_os = "linux")]
+    if let Some(text) = read_primary_selection() {
+        return Ok(text);
+    }
+
     wait_modifiers_released();
     // Windows: keep EVERY format (images, copied files, rich text), like paste
     // does, so reading aloud never wipes a copied screenshot or file.
@@ -209,6 +276,68 @@ mod voice_tests {
         assert_eq!(super::voice_to_speak(Some("en_GB-alba".into()), "en_US-amy".into()), "en_GB-alba");
         assert_eq!(super::voice_to_speak(None, "en_US-amy".into()), "en_US-amy");
         assert_eq!(super::voice_to_speak(Some(String::new()), "en_US-amy".into()), "en_US-amy");
+    }
+}
+
+#[cfg(test)]
+mod primary_selection_tests {
+    use super::{primary_selection_commands, read_primary_selection_with};
+
+    #[test]
+    fn wayland_tries_wl_paste_first_then_x11_fallbacks() {
+        let cmds: Vec<&str> = primary_selection_commands(true)
+            .iter()
+            .map(|(prog, _)| *prog)
+            .collect();
+        assert_eq!(cmds, vec!["wl-paste", "xclip", "xsel"]);
+    }
+
+    #[test]
+    fn x11_skips_wl_paste() {
+        let cmds: Vec<&str> = primary_selection_commands(false)
+            .iter()
+            .map(|(prog, _)| *prog)
+            .collect();
+        assert_eq!(cmds, vec!["xclip", "xsel"]);
+    }
+
+    #[test]
+    fn trims_and_stops_at_first_non_empty_result() {
+        let mut called = Vec::new();
+        let res = read_primary_selection_with(true, |prog, _| {
+            called.push(prog.to_string());
+            match prog {
+                "wl-paste" => Some("  hello world \n".into()),
+                _ => Some("should not run".into()),
+            }
+        });
+        assert_eq!(res.as_deref(), Some("hello world"));
+        assert_eq!(called, vec!["wl-paste"]);
+    }
+
+    #[test]
+    fn falls_through_when_first_helper_missing_or_whitespace() {
+        let mut called = Vec::new();
+        let res = read_primary_selection_with(true, |prog, _| {
+            called.push(prog.to_string());
+            match prog {
+                "wl-paste" => Some("   \n\t ".into()),
+                "xclip" => None,
+                "xsel" => Some("selected on xsel".into()),
+                _ => None,
+            }
+        });
+        assert_eq!(res.as_deref(), Some("selected on xsel"));
+        assert_eq!(called, vec!["wl-paste", "xclip", "xsel"]);
+    }
+
+    #[test]
+    fn returns_none_when_all_helpers_fail_or_empty() {
+        let res = read_primary_selection_with(false, |_, _| None);
+        assert_eq!(res, None);
+
+        let res = read_primary_selection_with(true, |_, _| Some("  ".into()));
+        assert_eq!(res, None);
     }
 }
 
