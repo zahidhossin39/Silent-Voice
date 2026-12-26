@@ -3,8 +3,9 @@ import Page from "../shared/Page";
 import { Info, Toggle } from "./settings/parts";
 import ThemeSwitch from "../shared/ThemeSwitch";
 import PetalQuickMenu from "../overlay/PetalQuickMenu";
+import ColorWheelPicker from "./ColorWheelPicker";
 import { DEFAULT_SETTINGS, useSettingsStore } from "../../stores/settingsStore";
-import { APP_THEMES } from "../../services/appThemes";
+import { APP_THEMES, contrastOnAccent, normalizeHex } from "../../services/appThemes";
 import {
   QUICK_WHEEL_CATALOG,
   QUICK_WHEEL_MAX_ITEMS,
@@ -107,6 +108,7 @@ export default function Theme() {
   const popupTheme = useSettingsStore((s) => s.settings.popup_theme);
   const popupSurface = useSettingsStore((s) => s.settings.popup_surface);
   const appTheme = useSettingsStore((s) => s.settings.app_theme);
+  const customAccent = useSettingsStore((s) => s.settings.custom_accent_color);
   const theme = useSettingsStore((s) => s.settings.theme);
   const wheelEnabled = useSettingsStore((s) => s.settings.quick_wheel_enabled);
   const wheelSize = useSettingsStore((s) => s.settings.quick_wheel_size);
@@ -263,7 +265,57 @@ export default function Theme() {
               </button>
             );
           })}
+
+          {/* 6th slot: Custom Color Wheel */}
+          {(() => {
+            const selected = appTheme === "custom";
+            const hex = normalizeHex(customAccent);
+            return (
+              <button
+                type="button"
+                onClick={() => setSettings({ app_theme: "custom", custom_accent_color: hex })}
+                aria-pressed={selected}
+                className={`group flex items-center gap-3 rounded-xl border px-3.5 py-3 text-left transition ${
+                  selected
+                    ? "border-sv-accent bg-sv-surface-2"
+                    : "border-sv-border bg-sv-surface hover:border-sv-muted/50 hover:bg-sv-surface-2"
+                }`}
+              >
+                <span
+                  className="grid h-9 w-9 shrink-0 place-items-center rounded-full ring-1 ring-white/15"
+                  style={{
+                    background:
+                      "conic-gradient(#ef4444, #f59e0b, #22c55e, #06b6d4, #3b82f6, #a855f7, #ec4899, #ef4444)",
+                  }}
+                >
+                  <span
+                    className="grid h-5 w-5 place-items-center rounded-full ring-2 ring-sv-surface"
+                    style={{ background: hex }}
+                  >
+                    {selected && <Check style={{ color: contrastOnAccent(hex) }} />}
+                  </span>
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block text-sm font-medium text-sv-text">
+                    Color wheel
+                  </span>
+                  <span className="block truncate font-mono text-xs text-sv-muted">
+                    {selected ? hex : "Pick any color"}
+                  </span>
+                </span>
+              </button>
+            );
+          })()}
         </div>
+
+        {appTheme === "custom" && (
+          <ColorWheelPicker
+            value={customAccent}
+            onChange={(hex) =>
+              setSettings({ app_theme: "custom", custom_accent_color: hex })
+            }
+          />
+        )}
       </section>
 
       {/* Floating quick wheel (Petal Iris) */}

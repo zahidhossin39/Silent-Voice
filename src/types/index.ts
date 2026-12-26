@@ -276,6 +276,7 @@ export interface Settings {
 
   popup_surface: PopupSurface;  // card background for the inline-proofread popup
   app_theme: AppTheme;
+  custom_accent_color: string;  // hex #rrggbb used when app_theme === "custom"
   quick_wheel_enabled: boolean; // left-click the floating pill to open the circular Petal Iris quick wheel
   quick_wheel_hotkey: string;   // global shortcut to bloom the quick wheel right under the mouse cursor
   quick_wheel_size: number;     // diameter in logical px (300–560) for the circular quick wheel
@@ -303,7 +304,7 @@ export type QuickWheelItemId =
 export type PopupTheme = "violet" | "teal" | "amber-blue" | "orange" | "brightness";
 export type PopupSurface = "dark" | "light";
 
-export type AppTheme = "orange" | "ocean" | "iris" | "reef" | "rose" | "meadow";
+export type AppTheme = "orange" | "iris" | "reef" | "rose" | "meadow" | "custom";
 
 // ---------- Hugging Face ----------
 export interface HfSearchItem {

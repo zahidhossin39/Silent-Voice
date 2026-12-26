@@ -20,7 +20,7 @@ import {
   buildQuickMenuSnapshot,
   type QuickMenuSnapshot,
 } from "../../services/quickMenuSync";
-import { applyAppTheme } from "../../services/appThemes";
+import { applyAppTheme, type AppThemePayload } from "../../services/appThemes";
 import type { RecordingState, AppTheme } from "../../types";
 
 // Read-aloud playback state (mirrors the Rust `tts://state` event).
@@ -71,8 +71,12 @@ export default function OverlayApp() {
   }, []);
 
   useEffect(() => {
-    const unlisten = listenEvent<AppTheme>("app-theme://changed", (id) =>
-      applyAppTheme(id)
+    const unlisten = listenEvent<AppTheme | AppThemePayload>(
+      "app-theme://changed",
+      (payload) => {
+        if (typeof payload === "string") applyAppTheme(payload);
+        else applyAppTheme(payload.id, payload.customHex);
+      }
     );
     return () => {
       unlisten.then((f) => f());

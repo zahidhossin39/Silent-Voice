@@ -131,6 +131,7 @@ export const DEFAULT_SETTINGS: Settings = {
 
   popup_surface: "dark",
   app_theme: "orange",
+  custom_accent_color: "#3b82f6",
   quick_wheel_enabled: true,
   quick_wheel_hotkey: "Alt+Shift+Q",
   quick_wheel_size: 420,
@@ -346,6 +347,17 @@ export const useSettingsStore = create<SettingsState>()(
         }
         if (!isValidAccelerator(mergedSettings.quick_wheel_hotkey)) {
           mergedSettings.quick_wheel_hotkey = DEFAULT_SETTINGS.quick_wheel_hotkey;
+        }
+        // Migrate legacy "ocean" preset cleanly into the new custom Color Wheel.
+        if ((mergedSettings.app_theme as string) === "ocean") {
+          mergedSettings.app_theme = "custom";
+          mergedSettings.custom_accent_color = "#3b82f6";
+        }
+        if (
+          typeof mergedSettings.custom_accent_color !== "string" ||
+          !/^#[0-9a-fA-F]{6}$/.test(mergedSettings.custom_accent_color)
+        ) {
+          mergedSettings.custom_accent_color = DEFAULT_SETTINGS.custom_accent_color;
         }
         if (
           typeof mergedSettings.quick_wheel_size !== "number" ||

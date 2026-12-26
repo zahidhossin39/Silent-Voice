@@ -73,6 +73,7 @@ export default function App() {
 
   const theme = useResolvedTheme();
   const appTheme = useSettingsStore((s) => s.settings.app_theme);
+  const customAccent = useSettingsStore((s) => s.settings.custom_accent_color);
   const onboarded = useSettingsStore((s) => s.settings.onboarded);
   // Settings now persist to a file (async), so gate the UI until the store
   // has hydrated — otherwise defaults flash (onboarding wizard, wrong config
@@ -84,12 +85,14 @@ export default function App() {
     document.documentElement.classList.toggle("theme-light", theme === "light");
   }, [theme]);
   useEffect(() => {
-    applyAppTheme(appTheme);
+    applyAppTheme(appTheme, customAccent);
     // The pill is a separate window with its own store instance, so a live
     // change here never reaches it — broadcast so it recolors too. Only the
     // main window emits (the overlay just listens) to avoid an echo loop.
-    if (!isOverlay && !isQuickWheel) emitEvent("app-theme://changed", appTheme);
-  }, [appTheme, isOverlay, isQuickWheel]);
+    if (!isOverlay && !isQuickWheel) {
+      emitEvent("app-theme://changed", { id: appTheme, customHex: customAccent });
+    }
+  }, [appTheme, customAccent, isOverlay, isQuickWheel]);
   useEffect(() => useSettingsStore.persist.onFinishHydration(() => setHydrated(true)), []);
 
   if (isOverlay) {
