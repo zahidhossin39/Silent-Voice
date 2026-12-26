@@ -256,37 +256,55 @@ pub fn animate_resize(app: &AppHandle, target_w: f64, target_h: f64) {
     apply_size(&win, target_w, target_h, center);
 }
 
-/// Show the overlay and clear the user-hidden + auto-hidden flags.
-pub fn show_overlay(app: &AppHandle) {
-    AUTO_HIDDEN.store(false, Ordering::SeqCst);
-    if let Some(state) = app.try_state::<AppState>() {
-        state.overlay_hidden.store(false, Ordering::Relaxed);
-    }
-    if let Some(win) = app.get_webview_window(OVERLAY_LABEL) {
-        let _ = win.show();
-        raise_topmost(&win);
+#[cfg(windows)]
+fn show_window_noactivate_win32(win: &tauri::WebviewWindow) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_SHOWNOACTIVATE};
+    if let Ok(handle) = win.hwnd() {
+        unsafe {
+            let _ = ShowWindow(HWND(handle.0 as *mut core::ffi::c_void), SW_SHOWNOACTIVATE);
+        }
     }
 }
 
 #[cfg(windows)]
-fn show_overlay_noactivate(app: &AppHandle) {
+fn is_hwnd_visible(win: &tauri::WebviewWindow) -> bool {
     use windows::Win32::Foundation::HWND;
-    use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_SHOWNOACTIVATE};
-    AUTO_HIDDEN.store(false, Ordering::SeqCst);
+    use windows::Win32::UI::WindowsAndMessaging::IsWindowVisible;
+    win.hwnd()
+        .map(|h| unsafe { IsWindowVisible(HWND(h.0 as *mut core::ffi::c_void)).as_bool() })
+        .unwrap_or(false)
+}
+
+/// Show the overlay and clear the user-hidden + auto-hidden flags.
+///
+/// On Windows, `autohide_overlay` hides the HWND via `ShowWindow(SW_HIDE)` so
+/// WebView2 keeps `IsVisible = true`. Because `tao` caches `WindowFlags::VISIBLE`
+/// in memory, `win.show()` alone becomes a no-op after `SW_HIDE`. Always call
+/// `SW_SHOWNOACTIVATE` here so dictation and hover-to-peek both wake the pill
+/// reliably with zero focus steal, while still calling `win.show()` when the
+/// pill was manually hidden via `win.hide()`.
+pub fn show_overlay(app: &AppHandle) {
+    let was_auto_hidden = AUTO_HIDDEN.swap(false, Ordering::SeqCst);
     if let Some(state) = app.try_state::<AppState>() {
         state.overlay_hidden.store(false, Ordering::Relaxed);
     }
     if let Some(win) = app.get_webview_window(OVERLAY_LABEL) {
-        if let Ok(handle) = win.hwnd() {
-            unsafe {
-                let _ = ShowWindow(HWND(handle.0 as *mut core::ffi::c_void), SW_SHOWNOACTIVATE);
+        #[cfg(windows)]
+        {
+            if !was_auto_hidden && !win.is_visible().unwrap_or(false) {
+                let _ = win.show();
             }
+            show_window_noactivate_win32(&win);
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = win.show();
         }
         raise_topmost(&win);
     }
 }
 
-#[cfg(not(windows))]
 fn show_overlay_noactivate(app: &AppHandle) {
     show_overlay(app);
 }
@@ -526,8 +544,20 @@ pub fn ensure_visible(app: &AppHandle) {
         return;
     }
     if let Some(win) = app.get_webview_window(OVERLAY_LABEL) {
-        if !win.is_visible().unwrap_or(true) {
-            let _ = win.show();
+        #[cfg(windows)]
+        {
+            if !win.is_visible().unwrap_or(true) {
+                let _ = win.show();
+            }
+            if !is_hwnd_visible(&win) {
+                show_window_noactivate_win32(&win);
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            if !win.is_visible().unwrap_or(true) {
+                let _ = win.show();
+            }
         }
         raise_topmost(&win);
     }
