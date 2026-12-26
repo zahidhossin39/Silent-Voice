@@ -1,26 +1,27 @@
 // ============================================================
-// Petal Iris Radial Quick-Menu (Experimental)
+// Petal Iris Radial Quick-Menu
 //
-// Faithful 60fps implementation of the 8-petal cream-wave wheel:
+// Faithful 60fps implementation of the cream-wave radial wheel:
 //   - Matte warm charcoal wedges (#363430), cream inner petals (#ece6e0),
 //     bone-white living orb (#f0eeea) over warm obsidian (#11110c)
-//   - Clockwise staggered bloom on open (~35ms stagger)
+//   - Clockwise staggered bloom on open (~34ms stagger)
 //   - Independent per-petal liquid cream wave + dual-layer clip-path
 //     text inversion (letters flip to dark ink right along the rising wave)
 //   - Tactile squash-and-stretch click press + elastic rebound
 //   - Living 3D-projected center orb eyes that track the hovered wedge
 //     with sphere foreshortening and blink on saccades, clicks & idle
-//   - In-place sub-wheel drill-down for Model, Style, Lang, and Meeting
+//   - Customizable 3–8 petals + vector-crisp scaling to any user-chosen size
 // ============================================================
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { QuickMenuAction, QuickMenuSnapshot } from "../../services/quickMenuSync";
+import type { QuickWheelItemId } from "../../types";
 import type { TtsState } from "./OverlayApp";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
-// Geometry tuned to fit cleanly inside a 456×456 circular overlay window
-// with breathing room so hover lift + press overshoot never clip at the rim.
-export const RADIAL_WINDOW_SIZE = 456;
+// Normalized SVG coordinate system (-228..+228). Because the SVG fills 100% of
+// the circular window, every user slider size (300–560px) scales vector-sharp.
+export const DEFAULT_RADIAL_SIZE = 420;
 const R_ORB = 23;
 const R_IN = 52;
 const R_CREAM_REST = 110;
@@ -39,6 +40,8 @@ interface WheelItem {
   isSubOption?: boolean;
   subGroup?: Exclude<SubGroup, null>;
   cloudProviderId?: string | null;
+  route?: string;
+  hidePill?: boolean;
   isBack?: boolean;
 }
 
@@ -50,6 +53,12 @@ const ICONS = {
   stop: `<rect x="6" y="6" width="12" height="12" rx="2.5" fill="currentColor"/>`,
   wave: `<path d="M4 12h2l2-5 3 10 3-8 2 3h4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>`,
   back: `<path d="M15 6l-6 6 6 6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>`,
+  notetaker: `<circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="1.9"/><circle cx="12" cy="12" r="3.4" fill="currentColor"/>`,
+  transcribe: `<path d="M4 9v6M7.5 6.5v11M11 10v4" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/><path d="M14.5 8.5h5.5M14.5 12h5.5M14.5 15.5h3.5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/>`,
+  shortcuts: `<rect x="3" y="6.5" width="18" height="11" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M6.5 10h.01M10 10h.01M13.5 10h.01M17 10h.01M8.5 14h7" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/>`,
+  settings: `<circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="1.9"/><path d="M12 3.5v2.2M12 18.3v2.2M5.9 5.9l1.6 1.6M16.5 16.5l1.6 1.6M3.5 12h2.2M18.3 12h2.2M5.9 18.1l1.6-1.6M16.5 7.5l1.6-1.6" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/>`,
+  appearance: `<path d="M18.6 3.9a2.1 2.1 0 0 1 2.9 2.9l-8.4 8.4-3-3 8.5-8.3z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M10.1 12.2c-2.2-.3-4.1.9-4.5 3.1-.3 1.5-.9 2.5-2.1 3.1 1.6.9 3.7 1.1 5.5.4 1.8-.7 3.1-2.2 3.1-4.1" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>`,
+  hidePill: `<path d="M3.5 12s3.2-5.5 8.5-5.5 8.5 5.5 8.5 5.5-3.2 5.5-8.5 5.5S3.5 12 3.5 12z" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M4.5 19.5 19.5 4.5" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/>`,
 };
 
 function polar(r: number, deg: number) {
@@ -168,6 +177,75 @@ function buildContentMarkup(item: WheelItem, cx: number, cy: number, isInverted:
   return g;
 }
 
+function buildMainItem(
+  id: QuickWheelItemId,
+  snapshot: QuickMenuSnapshot,
+  tts: TtsState
+): WheelItem {
+  const activeModel =
+    snapshot.models.find((m) =>
+      m.cloudProviderId
+        ? snapshot.sttCloudProviderId === m.cloudProviderId
+        : !snapshot.sttCloudProviderId && snapshot.activeSttModel === m.id
+    ) ?? snapshot.models[0];
+  const activeMode = snapshot.modes.find((m) => m.id === snapshot.activeModeId) ?? snapshot.modes[0];
+  const activeLang = snapshot.languages.find((l) => l.code === snapshot.language) ?? snapshot.languages[0];
+  const ttsActive = tts !== "idle";
+
+  switch (id) {
+    case "model":
+      return { id: "model", topText: activeModel?.shortCode ?? "AI", label: "Model ›", opensSub: "model" };
+    case "mode":
+      return { id: "mode", topText: activeMode?.shortCode ?? "Aa", label: "Style ›", opensSub: "mode" };
+    case "lang":
+      return { id: "lang", topText: activeLang?.shortCode ?? "∗", label: "Lang ›", opensSub: "lang" };
+    case "meeting":
+      return {
+        id: "meeting",
+        icon: "mic",
+        label: snapshot.meetingRecording ? "REC ●" : "Meeting ›",
+        opensSub: "meeting",
+        dotColor: snapshot.meetingRecording ? "#ef4444" : undefined,
+      };
+    case "tts":
+      return {
+        id: "tts",
+        icon: "tts",
+        label: ttsActive ? "Stop TTS" : "Read",
+        dotColor: ttsActive ? "#38bdf8" : undefined,
+      };
+    case "grammar":
+      return {
+        id: "grammar",
+        icon: "grammar",
+        label: snapshot.inlineProofread ? "Grammar" : "Off",
+        dotColor: snapshot.inlineProofread ? "#22c55e" : undefined,
+      };
+    case "history":
+      return { id: "history", topText: String(snapshot.historyCount), label: "History", route: "/history" };
+    case "dashboard":
+      return { id: "dashboard", icon: "dashboard", label: "Dashboard", route: "/home" };
+    case "notetaker":
+      return {
+        id: "notetaker",
+        icon: "notetaker",
+        label: "Notetaker",
+        route: "/notetaker",
+        dotColor: snapshot.meetingRecording ? "#ef4444" : undefined,
+      };
+    case "transcribe":
+      return { id: "transcribe", icon: "transcribe", label: "Transcribe", route: "/transcribe" };
+    case "shortcuts":
+      return { id: "shortcuts", icon: "shortcuts", label: "Shortcuts", route: "/shortcuts" };
+    case "settings":
+      return { id: "settings", icon: "settings", label: "Settings", route: "/settings" };
+    case "appearance":
+      return { id: "appearance", icon: "appearance", label: "Appear", route: "/theme" };
+    case "hide_pill":
+      return { id: "hide_pill", icon: "hidePill", label: "Hide Pill", hidePill: true };
+  }
+}
+
 function buildItems(snapshot: QuickMenuSnapshot, subGroup: SubGroup, tts: TtsState): WheelItem[] {
   if (subGroup === "model") {
     const list: WheelItem[] = snapshot.models.map((m) => ({
@@ -212,52 +290,25 @@ function buildItems(snapshot: QuickMenuSnapshot, subGroup: SubGroup, tts: TtsSta
   }
 
   if (subGroup === "meeting") {
-    const list: WheelItem[] = [
-      { id: "live", icon: "mic", label: "Live Notes", isSubOption: true, subGroup: "meeting", dotColor: snapshot.meetingRecording ? "#ef4444" : undefined },
+    return [
+      {
+        id: "live",
+        icon: "mic",
+        label: "Live Notes",
+        isSubOption: true,
+        subGroup: "meeting",
+        dotColor: snapshot.meetingRecording ? "#ef4444" : undefined,
+      },
       { id: "record-only", icon: "wave", label: "Rec Only", isSubOption: true, subGroup: "meeting" },
       { id: "stop", icon: "stop", label: "Stop", isSubOption: true, subGroup: "meeting" },
       { id: "__back__", icon: "back", label: "Back", isBack: true },
     ];
-    return list;
   }
 
-  // Main 8-petal wheel (clockwise from 12 o'clock)
-  const activeModel =
-    snapshot.models.find((m) =>
-      m.cloudProviderId
-        ? snapshot.sttCloudProviderId === m.cloudProviderId
-        : !snapshot.sttCloudProviderId && snapshot.activeSttModel === m.id
-    ) ?? snapshot.models[0];
-  const activeMode = snapshot.modes.find((m) => m.id === snapshot.activeModeId) ?? snapshot.modes[0];
-  const activeLang = snapshot.languages.find((l) => l.code === snapshot.language) ?? snapshot.languages[0];
-  const ttsActive = tts !== "idle";
-
-  return [
-    { id: "model", topText: activeModel?.shortCode ?? "AI", label: "Model ›", opensSub: "model" },
-    { id: "mode", topText: activeMode?.shortCode ?? "Aa", label: "Style ›", opensSub: "mode" },
-    { id: "lang", topText: activeLang?.shortCode ?? "∗", label: "Lang ›", opensSub: "lang" },
-    {
-      id: "meeting",
-      icon: "mic",
-      label: snapshot.meetingRecording ? "REC ●" : "Meeting ›",
-      opensSub: "meeting",
-      dotColor: snapshot.meetingRecording ? "#ef4444" : undefined,
-    },
-    {
-      id: "tts",
-      icon: "tts",
-      label: ttsActive ? "Stop TTS" : "Read",
-      dotColor: ttsActive ? "#38bdf8" : undefined,
-    },
-    {
-      id: "grammar",
-      icon: "grammar",
-      label: snapshot.inlineProofread ? "Grammar" : "Off",
-      dotColor: snapshot.inlineProofread ? "#22c55e" : undefined,
-    },
-    { id: "history", topText: String(snapshot.historyCount), label: "History" },
-    { id: "dashboard", icon: "dashboard", label: "Dashboard" },
-  ];
+  const chosen = snapshot.wheelItems.length >= 3
+    ? snapshot.wheelItems
+    : (["model", "mode", "lang", "meeting", "tts", "grammar", "history", "dashboard"] as QuickWheelItemId[]);
+  return chosen.map((id) => buildMainItem(id, snapshot, tts));
 }
 
 interface PetalQuickMenuProps {
@@ -266,7 +317,10 @@ interface PetalQuickMenuProps {
   onAction: (action: QuickMenuAction) => void;
   onReadAloud: () => void;
   onOpenRoute: (route: string) => void;
+  onHidePill?: () => void;
   onClose: () => void;
+  /** True when embedded as an interactive preview inside the Appearance page. */
+  previewMode?: boolean;
 }
 
 export default function PetalQuickMenu({
@@ -275,7 +329,9 @@ export default function PetalQuickMenu({
   onAction,
   onReadAloud,
   onOpenRoute,
+  onHidePill,
   onClose,
+  previewMode = false,
 }: PetalQuickMenuProps) {
   const svgRef = useRef<SVGSVGElement | null>(null);
   const [subGroup, setSubGroup] = useState<SubGroup>(null);
@@ -284,9 +340,40 @@ export default function PetalQuickMenu({
   const clipSeqRef = useRef(0);
   const lastSubRef = useRef<SubGroup | "__init__">("__init__");
 
-  // Keep latest callbacks in refs so the 60fps imperative SVG loop never goes stale.
-  const callbacksRef = useRef({ onAction, onReadAloud, onOpenRoute, onClose, tts });
-  callbacksRef.current = { onAction, onReadAloud, onOpenRoute, onClose, tts };
+  const items = useMemo(() => buildItems(snapshot, subGroup, tts), [snapshot, subGroup, tts]);
+
+  // Stable signature of visible petals so an unrelated snapshot refresh
+  // arriving 15ms after mount never aborts the clockwise opening bloom!
+  const itemsSignature = useMemo(
+    () =>
+      `${subGroup ?? "main"}::` +
+      items
+        .map((it) => `${it.id}|${it.topText ?? ""}|${it.icon ?? ""}|${it.label}|${it.dotColor ?? ""}|${it.picked ? 1 : 0}`)
+        .join(";"),
+    [items, subGroup]
+  );
+
+  const itemsRef = useRef(items);
+  itemsRef.current = items;
+
+  const callbacksRef = useRef({
+    onAction,
+    onReadAloud,
+    onOpenRoute,
+    onHidePill,
+    onClose,
+    snapshot,
+    previewMode,
+  });
+  callbacksRef.current = {
+    onAction,
+    onReadAloud,
+    onOpenRoute,
+    onHidePill,
+    onClose,
+    snapshot,
+    previewMode,
+  };
 
   const flashConfirm = (text: string) => {
     setConfirmText(text);
@@ -294,8 +381,9 @@ export default function PetalQuickMenu({
     confirmTimerRef.current = window.setTimeout(() => setConfirmText(""), 1800);
   };
 
-  // Esc steps back out of a sub-wheel or closes the radial menu.
+  // Esc steps back out of a sub-wheel or closes the radial menu (disabled in preview).
   useEffect(() => {
+    if (previewMode) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
@@ -305,13 +393,13 @@ export default function PetalQuickMenu({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [subGroup]);
+  }, [subGroup, previewMode]);
 
   useEffect(() => {
     const svgEl = svgRef.current;
     if (!svgEl) return;
 
-    const items = buildItems(snapshot, subGroup, tts);
+    const currentItems = itemsRef.current;
     svgEl.innerHTML = "";
 
     const shouldBloom = lastSubRef.current !== subGroup;
@@ -322,17 +410,18 @@ export default function PetalQuickMenu({
     const petalsLayer = createSvgEl("g");
     svgEl.appendChild(petalsLayer);
 
-    const count = items.length;
+    const count = currentItems.length;
     const stepDeg = 360 / count;
     const baseStart = -90 - stepDeg / 2;
-    const gapDeg = 2.4;
+    const gapDeg = count <= 4 ? 3.2 : 2.4;
     const staggerMs = count <= 5 ? 42 : 34;
-    const openStartTime = performance.now();
+    // Start the bloom clock on the FIRST animation frame when the window is
+    // actually visible so hidden-window setup never eats the bloom frames!
+    let openStartTime: number | null = null;
 
     let hoveredIdx = -1;
     let pressedIdx = -1;
 
-    // 3D sphere eye state
     const orb = {
       scale: shouldBloom ? 0.86 : 1,
       scaleV: 0,
@@ -397,6 +486,14 @@ export default function PetalQuickMenu({
         return;
       }
 
+      if (cbs.previewMode) {
+        flashConfirm(item.label);
+        if (item.isSubOption) {
+          window.setTimeout(() => setSubGroup(null), 150);
+        }
+        return;
+      }
+
       if (item.isSubOption && item.subGroup) {
         if (item.subGroup === "model") {
           cbs.onAction({
@@ -430,15 +527,15 @@ export default function PetalQuickMenu({
       }
       if (item.id === "grammar") {
         cbs.onAction({ type: "toggle-grammar" });
-        flashConfirm(snapshot.inlineProofread ? "Grammar off" : "Grammar on");
+        flashConfirm(cbs.snapshot.inlineProofread ? "Grammar off" : "Grammar on");
         return;
       }
-      if (item.id === "history") {
-        cbs.onOpenRoute("/history");
+      if (item.hidePill) {
+        cbs.onHidePill?.();
         return;
       }
-      if (item.id === "dashboard") {
-        cbs.onOpenRoute("/home");
+      if (item.route) {
+        cbs.onOpenRoute(item.route);
       }
     };
 
@@ -463,7 +560,7 @@ export default function PetalQuickMenu({
       pressV: number;
     }
 
-    const petals: PetalNode[] = items.map((item, idx) => {
+    const petals: PetalNode[] = currentItems.map((item, idx) => {
       const a0 = baseStart + idx * stepDeg + gapDeg / 2;
       const a1 = baseStart + (idx + 1) * stepDeg - gapDeg / 2;
       const midDeg = (a0 + a1) / 2;
@@ -564,13 +661,20 @@ export default function PetalQuickMenu({
     orbGroup.appendChild(eyeR);
     orbGroup.addEventListener("click", (e) => {
       e.stopPropagation();
-      if (subGroup) setSubGroup(null);
-      else callbacksRef.current.onClose();
+      if (subGroup) {
+        setSubGroup(null);
+      } else if (callbacksRef.current.previewMode) {
+        triggerBlink(140);
+        orb.scaleV += 0.1;
+      } else {
+        callbacksRef.current.onClose();
+      }
     });
     svgEl.appendChild(orbGroup);
 
     let rafId = 0;
     const tick = (now: number) => {
+      if (openStartTime === null) openStartTime = now;
       const elapsed = now - openStartTime;
 
       for (const p of petals) {
@@ -629,7 +733,6 @@ export default function PetalQuickMenu({
         p.contentCreamWrap.setAttribute("transform", tf);
       }
 
-      // 3D sphere eye projection + natural blinking
       if (now >= orb.nextIdleBlink && hoveredIdx === -1) {
         triggerBlink(150);
       }
@@ -695,7 +798,7 @@ export default function PetalQuickMenu({
 
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
-  }, [snapshot, subGroup, tts]);
+  }, [itemsSignature, subGroup]);
 
   const isWindows = typeof navigator !== "undefined" && navigator.userAgent.includes("Windows");
 
@@ -703,9 +806,10 @@ export default function PetalQuickMenu({
     <div
       className="relative flex h-full w-full select-none items-center justify-center overflow-hidden rounded-full"
       style={{
-        background: isWindows ? "#11110c" : "transparent",
+        background: previewMode || isWindows ? "#11110c" : "transparent",
       }}
       onContextMenu={(e) => {
+        if (previewMode) return;
         e.preventDefault();
         if (subGroup) setSubGroup(null);
         else onClose();

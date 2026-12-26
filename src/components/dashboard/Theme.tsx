@@ -1,22 +1,30 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import Page from "../shared/Page";
-import { Info } from "./settings/parts";
+import { Info, Toggle } from "./settings/parts";
 import ThemeSwitch from "../shared/ThemeSwitch";
-import { useSettingsStore } from "../../stores/settingsStore";
+import PetalQuickMenu from "../overlay/PetalQuickMenu";
+import { DEFAULT_SETTINGS, useSettingsStore } from "../../stores/settingsStore";
 import { APP_THEMES } from "../../services/appThemes";
-import type { PopupTheme, PopupSurface } from "../../types";
+import {
+  QUICK_WHEEL_CATALOG,
+  QUICK_WHEEL_MAX_ITEMS,
+  QUICK_WHEEL_MAX_SIZE,
+  QUICK_WHEEL_MIN_ITEMS,
+  QUICK_WHEEL_MIN_SIZE,
+  buildQuickMenuSnapshot,
+} from "../../services/quickMenuSync";
+import type { PopupTheme, PopupSurface, QuickWheelItemId } from "../../types";
 
-// Accent palettes for the grammar-suggestion popup. The surface is always the
-// dark card below; only the accent (border ring, primary pill, chips, footer
-// highlight) swaps. Order + ids match squiggle.rs PALETTES exactly.
+// Accent palettes for the grammar-suggestion popup. Order + ids match
+// squiggle.rs PALETTES exactly.
 const PALETTES: {
   id: PopupTheme;
   label: string;
   dot: string;
   bg: string;
   pill: string;
-  deep: string; // deep tonal fill for the primary pill (accent · ~0.28 over black)
-  deepHover: string; // brighter pill fill on hover (deep · 0.6 + accent · 0.4)
+  deep: string;
+  deepHover: string;
   blurb: string;
 }[] = [
   { id: "violet", label: "Violet", dot: "#a78bfa", bg: "rgba(167,139,250,.14)", pill: "rgba(167,139,250,.30)", deep: "#2f2746", deepHover: "#5f4f8e", blurb: "Calm, creative. Reads as “improve”, not “wrong”." },
@@ -29,9 +37,6 @@ const PALETTES: {
 type Accent = (typeof PALETTES)[number];
 type SurfaceTokens = (typeof SURFACES)[PopupSurface];
 
-// The recommended fix: a deep tonal pill with the fix text in the accent color
-// and a small enter-key badge (press-to-apply hint) on the RIGHT. No border.
-// Shared by both layouts.
 function PrimaryPill({ accent, text }: { accent: Accent; text: string }) {
   const [hover, setHover] = useState(false);
   return (
@@ -54,13 +59,18 @@ function PrimaryPill({ accent, text }: { accent: Accent; text: string }) {
   );
 }
 
-
-// Card surfaces — same values as squiggle.rs SURFACES and the TH table in
-// design/popup-final.html. The accent rides on top of whichever is picked.
-const SURFACES: Record<PopupSurface, {
-  bg: string; fg: string; muted: string; alt: string;
-  line: string; footer: string; chip: string;
-}> = {
+const SURFACES: Record<
+  PopupSurface,
+  {
+    bg: string;
+    fg: string;
+    muted: string;
+    alt: string;
+    line: string;
+    footer: string;
+    chip: string;
+  }
+> = {
   dark: {
     bg: "#151a26",
     fg: "#e8ebf2",
@@ -86,30 +96,109 @@ const SURFACE_OPTS: { id: PopupSurface; label: string; blurb: string }[] = [
   { id: "light", label: "Light", blurb: "Classic white card, like most spellcheckers." },
 ];
 
+function sizeDescriptor(px: number): string {
+  if (px <= 350) return "Compact";
+  if (px <= 440) return "Balanced";
+  if (px <= 500) return "Roomy";
+  return "Large";
+}
+
 export default function Theme() {
   const popupTheme = useSettingsStore((s) => s.settings.popup_theme);
   const popupSurface = useSettingsStore((s) => s.settings.popup_surface);
   const appTheme = useSettingsStore((s) => s.settings.app_theme);
   const theme = useSettingsStore((s) => s.settings.theme);
+  const wheelEnabled = useSettingsStore((s) => s.settings.quick_wheel_enabled);
+  const wheelSize = useSettingsStore((s) => s.settings.quick_wheel_size);
+  const wheelItems = useSettingsStore((s) => s.settings.quick_wheel_items);
+  const activeSttModel = useSettingsStore((s) => s.settings.active_stt_model);
+  const activeModeId = useSettingsStore((s) => s.settings.active_mode_id);
+  const language = useSettingsStore((s) => s.settings.language);
+  const inlineProofread = useSettingsStore((s) => s.settings.inline_proofread);
   const setSettings = useSettingsStore((s) => s.setSettings);
+
   const accent = PALETTES.find((p) => p.id === popupTheme) ?? PALETTES[0];
   const surfaceTokens = SURFACES[popupSurface] ?? SURFACES.dark;
 
+  const catalogById = useMemo(
+    () => new Map(QUICK_WHEEL_CATALOG.map((item) => [item.id, item])),
+    []
+  );
+
+  const activeItems = useMemo<QuickWheelItemId[]>(
+    () =>
+      Array.isArray(wheelItems) && wheelItems.length >= QUICK_WHEEL_MIN_ITEMS
+        ? wheelItems
+        : DEFAULT_SETTINGS.quick_wheel_items,
+    [wheelItems]
+  );
+
+  const availableToAdd = useMemo(
+    () => QUICK_WHEEL_CATALOG.filter((entry) => !activeItems.includes(entry.id)),
+    [activeItems]
+  );
+
+  const previewSnapshot = useMemo(
+    () => buildQuickMenuSnapshot(false),
+    // Rebuild live preview whenever any relevant wheel/app state changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [wheelEnabled, wheelSize, activeItems, activeSttModel, activeModeId, language, inlineProofread]
+  );
+
+  const canAddMore = activeItems.length < QUICK_WHEEL_MAX_ITEMS;
+  const canRemove = activeItems.length > QUICK_WHEEL_MIN_ITEMS;
+
+  const addWheelItem = (id: QuickWheelItemId) => {
+    if (!canAddMore || activeItems.includes(id)) return;
+    setSettings({ quick_wheel_items: [...activeItems, id] });
+  };
+
+  const removeWheelItem = (id: QuickWheelItemId) => {
+    if (!canRemove) return;
+    setSettings({ quick_wheel_items: activeItems.filter((x) => x !== id) });
+  };
+
+  const moveWheelItem = (idx: number, delta: -1 | 1) => {
+    const nextIdx = idx + delta;
+    if (nextIdx < 0 || nextIdx >= activeItems.length) return;
+    const copy = [...activeItems];
+    const [moved] = copy.splice(idx, 1);
+    copy.splice(nextIdx, 0, moved);
+    setSettings({ quick_wheel_items: copy });
+  };
+
+  const resetWheelDefaults = () => {
+    setSettings({
+      quick_wheel_enabled: DEFAULT_SETTINGS.quick_wheel_enabled,
+      quick_wheel_size: DEFAULT_SETTINGS.quick_wheel_size,
+      quick_wheel_items: [...DEFAULT_SETTINGS.quick_wheel_items],
+    });
+  };
+
+  // Scale preview proportionally to the user's size slider (210px..330px box).
+  const previewPx = Math.round(
+    210 +
+      ((wheelSize - QUICK_WHEEL_MIN_SIZE) /
+        (QUICK_WHEEL_MAX_SIZE - QUICK_WHEEL_MIN_SIZE)) *
+        120
+  );
+
   return (
     <Page
-      title="Theme"
+      title="Appearance"
       subtitle={
         <span className="inline-flex items-center gap-1.5">
-          Colors for the app, the dictation pill and the grammar popup.
-          <Info label="themes" text="The app accent recolors the whole window and the dictation pill as you pick it. The grammar-suggestion popup has its own style further down." />
+          Colors, floating quick wheel, and grammar popup styling.
+          <Info
+            label="appearance"
+            text="Customize light or dark mode, the app accent color, what appears on your circular quick wheel and how big it opens, plus the inline grammar card."
+          />
         </span>
       }
     >
-      {/* Appearance leads the page: it is the setting people come to Theme
-          looking for, and it used to live in Settings → System where nobody
-          found it. The sidebar footer carries the same switch for quick access. */}
+      {/* Color mode */}
       <section className="mb-10">
-        <h2 className="mb-1 text-sm font-medium text-sv-text">Appearance</h2>
+        <h2 className="mb-1 text-sm font-medium text-sv-text">Color mode</h2>
         <p className="mb-4 text-xs text-sv-muted">
           Light, dark, or matching Windows for the whole window. Also available
           any time from the bottom of the sidebar.
@@ -131,12 +220,13 @@ export default function Theme() {
         </div>
       </section>
 
-      {/* App accent — selecting one applies instantly across the app, so this
-          page itself is the live preview. */}
+      {/* App accent */}
       <section className="mb-10">
         <div className="mb-1 flex items-center gap-2">
           <h2 className="text-sm font-medium text-sv-text">App accent</h2>
-          <span className="rounded-full border border-sv-accent/40 px-2 py-0.5 text-[10px] font-medium uppercase tracking-wide text-sv-accent">Whole app</span>
+          <span className="rounded-full border border-sv-accent/40 px-2 py-0.5 text-[10px] font-medium uppercase tracking-wide text-sv-accent">
+            Whole app
+          </span>
         </div>
         <p className="mb-4 text-xs text-sv-muted">
           Colors the sidebar, buttons, links, focus rings, and the recording
@@ -176,10 +266,232 @@ export default function Theme() {
         </div>
       </section>
 
+      {/* Floating quick wheel (Petal Iris) */}
+      <section className="mb-10 border-t border-sv-border pt-8">
+        <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <div className="flex items-center gap-2">
+              <h2 className="text-sm font-medium text-sv-text">Floating quick wheel</h2>
+              <span className="rounded-full border border-sv-accent/40 px-2 py-0.5 text-[10px] font-medium uppercase tracking-wide text-sv-accent">
+                Pill
+              </span>
+            </div>
+            <p className="mt-1 text-xs text-sv-muted">
+              Left-click the floating pill to bloom a circular petal wheel. Pick
+              which controls appear around the circle and set its size to your liking.
+            </p>
+          </div>
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={resetWheelDefaults}
+              className="rounded-lg border border-sv-border px-2.5 py-1 text-xs text-sv-muted transition hover:border-sv-muted/60 hover:text-sv-text"
+            >
+              Reset defaults
+            </button>
+            <Toggle
+              checked={wheelEnabled}
+              onChange={(checked) => setSettings({ quick_wheel_enabled: checked })}
+              label="Enable floating quick wheel"
+            />
+          </div>
+        </div>
+
+        <div
+          className={`grid gap-8 lg:grid-cols-[minmax(0,1.05fr)_minmax(0,0.95fr)] transition-opacity ${
+            wheelEnabled ? "opacity-100" : "opacity-55"
+          }`}
+        >
+          {/* Left: size slider + petal slot customization */}
+          <div className="space-y-6">
+            {/* Wheel size slider */}
+            <div className="rounded-xl border border-sv-border bg-sv-surface p-4">
+              <div className="mb-2 flex items-center justify-between gap-2">
+                <label
+                  htmlFor="quick-wheel-size"
+                  className="text-sm font-medium text-sv-text"
+                >
+                  Wheel size
+                </label>
+                <span className="inline-flex items-center gap-1.5 rounded-md border border-sv-border bg-sv-surface-2 px-2 py-0.5 font-mono text-xs text-sv-text">
+                  <span>{wheelSize}px</span>
+                  <span className="text-sv-muted">· {sizeDescriptor(wheelSize)}</span>
+                </span>
+              </div>
+              <input
+                id="quick-wheel-size"
+                type="range"
+                min={QUICK_WHEEL_MIN_SIZE}
+                max={QUICK_WHEEL_MAX_SIZE}
+                step={10}
+                value={wheelSize}
+                disabled={!wheelEnabled}
+                onChange={(e) =>
+                  setSettings({ quick_wheel_size: Number(e.target.value) })
+                }
+                className="w-full cursor-pointer accent-sv-accent disabled:cursor-not-allowed"
+              />
+              <div className="mt-1.5 flex justify-between text-[11px] text-sv-muted">
+                <span>Compact ({QUICK_WHEEL_MIN_SIZE}px)</span>
+                <span>Default ({DEFAULT_SETTINGS.quick_wheel_size}px)</span>
+                <span>Large ({QUICK_WHEEL_MAX_SIZE}px)</span>
+              </div>
+            </div>
+
+            {/* Active petals in clockwise order */}
+            <div className="rounded-xl border border-sv-border bg-sv-surface p-4">
+              <div className="mb-3 flex items-center justify-between">
+                <div>
+                  <h3 className="text-sm font-medium text-sv-text">
+                    Petals on your wheel
+                  </h3>
+                  <p className="text-xs text-sv-muted">
+                    Ordered clockwise starting at 12 o’clock ({QUICK_WHEEL_MIN_ITEMS}–
+                    {QUICK_WHEEL_MAX_ITEMS} petals).
+                  </p>
+                </div>
+                <span className="rounded-full border border-sv-border bg-sv-surface-2 px-2.5 py-0.5 font-mono text-[11px] text-sv-muted">
+                  {activeItems.length} / {QUICK_WHEEL_MAX_ITEMS}
+                </span>
+              </div>
+
+              <div className="space-y-1.5">
+                {activeItems.map((id, idx) => {
+                  const meta = catalogById.get(id);
+                  if (!meta) return null;
+                  return (
+                    <div
+                      key={id}
+                      className="flex items-center gap-2.5 rounded-lg border border-sv-border bg-sv-surface-2/60 px-3 py-2"
+                    >
+                      <span className="w-5 shrink-0 font-mono text-[11px] text-sv-muted">
+                        {idx + 1}.
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5 text-xs font-medium text-sv-text">
+                          <span>{meta.label}</span>
+                          {meta.hasSubmenu && (
+                            <span className="rounded bg-sv-surface px-1.5 py-0.5 text-[10px] text-sv-muted">
+                              sub-wheel
+                            </span>
+                          )}
+                        </div>
+                        <div className="truncate text-[11px] text-sv-muted">
+                          {meta.description}
+                        </div>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1">
+                        <button
+                          type="button"
+                          disabled={!wheelEnabled || idx === 0}
+                          onClick={() => moveWheelItem(idx, -1)}
+                          title="Move earlier clockwise"
+                          aria-label={`Move ${meta.label} up`}
+                          className="grid h-6 w-6 place-items-center rounded border border-sv-border text-xs text-sv-muted transition hover:border-sv-muted/60 hover:text-sv-text disabled:opacity-35"
+                        >
+                          ↑
+                        </button>
+                        <button
+                          type="button"
+                          disabled={!wheelEnabled || idx === activeItems.length - 1}
+                          onClick={() => moveWheelItem(idx, 1)}
+                          title="Move later clockwise"
+                          aria-label={`Move ${meta.label} down`}
+                          className="grid h-6 w-6 place-items-center rounded border border-sv-border text-xs text-sv-muted transition hover:border-sv-muted/60 hover:text-sv-text disabled:opacity-35"
+                        >
+                          ↓
+                        </button>
+                        <button
+                          type="button"
+                          disabled={!wheelEnabled || !canRemove}
+                          onClick={() => removeWheelItem(id)}
+                          title={
+                            canRemove
+                              ? `Remove ${meta.label}`
+                              : `Keep at least ${QUICK_WHEEL_MIN_ITEMS} petals`
+                          }
+                          aria-label={`Remove ${meta.label}`}
+                          className="grid h-6 w-6 place-items-center rounded border border-sv-border text-xs text-sv-muted transition hover:border-sv-bad/60 hover:text-sv-bad disabled:opacity-35"
+                        >
+                          ×
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Add more controls */}
+            <div className="rounded-xl border border-sv-border bg-sv-surface p-4">
+              <div className="mb-2.5 flex items-center justify-between">
+                <h3 className="text-sm font-medium text-sv-text">Add to wheel</h3>
+                {!canAddMore && (
+                  <span className="text-[11px] text-sv-muted">
+                    Remove a petal above to swap in another
+                  </span>
+                )}
+              </div>
+              {availableToAdd.length === 0 ? (
+                <p className="text-xs text-sv-muted">
+                  All available quick controls are already on your wheel.
+                </p>
+              ) : (
+                <div className="flex flex-wrap gap-2">
+                  {availableToAdd.map((entry) => (
+                    <button
+                      key={entry.id}
+                      type="button"
+                      disabled={!wheelEnabled || !canAddMore}
+                      onClick={() => addWheelItem(entry.id)}
+                      title={entry.description}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-sv-border bg-sv-surface-2/70 px-2.5 py-1.5 text-xs text-sv-text transition hover:border-sv-accent hover:bg-sv-surface-2 disabled:cursor-not-allowed disabled:opacity-40"
+                    >
+                      <span className="text-sv-accent">+</span>
+                      <span>{entry.label}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Right: live interactive Petal Iris preview */}
+          <div className="lg:sticky lg:top-7 lg:self-start">
+            <h3 className="mb-3 text-sm font-medium text-sv-muted">
+              Live wheel preview
+            </h3>
+            <div className="grid min-h-[370px] place-items-center rounded-xl border border-sv-border bg-[repeating-linear-gradient(135deg,#0d1017,#0d1017_12px,#0f131b_12px,#0f131b_24px)] p-5">
+              <div
+                className="transition-[width,height] duration-150 ease-out"
+                style={{ width: previewPx, height: previewPx }}
+              >
+                <PetalQuickMenu
+                  snapshot={previewSnapshot}
+                  tts="idle"
+                  onAction={() => {}}
+                  onReadAloud={() => {}}
+                  onOpenRoute={() => {}}
+                  onClose={() => {}}
+                  previewMode
+                />
+              </div>
+            </div>
+            <p className="mt-3 text-center text-xs text-sv-muted">
+              Hover or click slices to test your layout. Changes apply to the
+              floating pill immediately.
+            </p>
+          </div>
+        </div>
+      </section>
+
+      {/* Grammar popup */}
       <div className="mb-4 border-t border-sv-border pt-8">
         <div className="flex items-center gap-2">
           <h2 className="text-sm font-medium text-sv-text">Grammar popup</h2>
-          <span className="rounded-full border border-sv-border px-2 py-0.5 text-[10px] font-medium uppercase tracking-wide text-sv-muted">Popup only</span>
+          <span className="rounded-full border border-sv-border px-2 py-0.5 text-[10px] font-medium uppercase tracking-wide text-sv-muted">
+            Popup only
+          </span>
         </div>
         <p className="mt-1 text-xs text-sv-muted">
           The suggestion card that appears over your text as you write. Its
@@ -189,9 +501,7 @@ export default function Theme() {
       </div>
 
       <div className="grid gap-8 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
-        {/* Left: pickers */}
         <div className="space-y-8">
-          {/* Surface */}
           <section>
             <h2 className="mb-3 text-sm font-medium text-sv-muted">Surface</h2>
             <div className="grid grid-cols-2 gap-3">
@@ -232,7 +542,6 @@ export default function Theme() {
             </div>
           </section>
 
-          {/* Accent */}
           <section>
             <h2 className="mb-3 text-sm font-medium text-sv-muted">Accent</h2>
             <div className="space-y-2.5">
@@ -275,10 +584,8 @@ export default function Theme() {
               })}
             </div>
           </section>
-
         </div>
 
-        {/* Right: live preview */}
         <section className="lg:sticky lg:top-7 lg:self-start">
           <h2 className="mb-3 text-sm font-medium text-sv-muted">Preview</h2>
           <div className="grid min-h-[340px] place-items-center rounded-xl border border-sv-border bg-[repeating-linear-gradient(135deg,#0d1017,#0d1017_12px,#0f131b_12px,#0f131b_24px)] p-6">
@@ -302,7 +609,6 @@ function Check({ className = "", style }: { className?: string; style?: React.CS
   );
 }
 
-// Faithful replica of squiggle.rs render_insights.
 function InsightsPreview({ accent, surface }: { accent: Accent; surface: SurfaceTokens }) {
   return (
     <div

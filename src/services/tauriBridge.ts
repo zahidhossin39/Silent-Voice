@@ -54,6 +54,16 @@ export async function setOverlayMode(w: number, h: number, circular: boolean): P
   }
 }
 
+/** Reveal the overlay after an atomic reshape once the new view is painted. */
+export async function revealOverlay(focus = false): Promise<void> {
+  if (!isTauri()) return;
+  try {
+    await invoke<void>("reveal_overlay", { focus });
+  } catch (e) {
+    console.warn("reveal_overlay failed", e);
+  }
+}
+
 /** Bring the main dashboard window to the front and navigate to a route (e.g. "/home", "/history"). */
 export async function openDashboardRoute(route = "/home"): Promise<void> {
   if (!isTauri()) return;

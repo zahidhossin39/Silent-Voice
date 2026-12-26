@@ -1704,6 +1704,11 @@ fn set_overlay_mode(app: AppHandle, width: f64, height: f64, circular: bool) {
 }
 
 #[tauri::command]
+fn reveal_overlay(app: AppHandle, focus: bool) {
+    system::overlay::reveal_overlay(&app, focus);
+}
+
+#[tauri::command]
 fn open_dashboard_route(app: AppHandle, route: String) {
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.show();
@@ -2246,6 +2251,7 @@ pub fn run() {
             show_overlay,
             set_overlay_size,
             set_overlay_mode,
+            reveal_overlay,
             open_dashboard_route,
             hf::hf_search_models,
             hf::hf_model_details,

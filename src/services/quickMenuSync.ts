@@ -7,10 +7,11 @@
 // sends user actions back to `main` to mutate & persist once.
 // ============================================================
 import { useEffect } from "react";
-import { useSettingsStore } from "../stores/settingsStore";
+import { DEFAULT_SETTINGS, useSettingsStore } from "../stores/settingsStore";
 import { useModelStore } from "../stores/modelStore";
 import { useHistoryStore } from "../stores/historyStore";
 import { STT_MODELS, LANGUAGES } from "./catalog";
+import type { QuickWheelItemId } from "../types";
 import {
   emitEvent,
   listenEvent,
@@ -23,6 +24,35 @@ import {
 export const QUICKMENU_STATE_EVENT = "quickmenu://state";
 export const QUICKMENU_REQUEST_EVENT = "quickmenu://request-sync";
 export const QUICKMENU_ACTION_EVENT = "quickmenu://action";
+
+export const QUICK_WHEEL_MIN_SIZE = 300;
+export const QUICK_WHEEL_MAX_SIZE = 560;
+export const QUICK_WHEEL_MIN_ITEMS = 3;
+export const QUICK_WHEEL_MAX_ITEMS = 8;
+
+export interface QuickWheelCatalogEntry {
+  id: QuickWheelItemId;
+  label: string;
+  description: string;
+  hasSubmenu?: boolean;
+}
+
+export const QUICK_WHEEL_CATALOG: QuickWheelCatalogEntry[] = [
+  { id: "model", label: "Speech model", description: "Switch local or cloud STT model", hasSubmenu: true },
+  { id: "mode", label: "Writing style", description: "Switch AI rewrite / formatting style", hasSubmenu: true },
+  { id: "lang", label: "Language", description: "Switch dictation language", hasSubmenu: true },
+  { id: "meeting", label: "Meeting", description: "Start Live Notes, Record Only, or Stop", hasSubmenu: true },
+  { id: "tts", label: "Read aloud", description: "Speak highlighted text or stop playback" },
+  { id: "grammar", label: "Inline grammar", description: "Toggle live grammar underlines on/off" },
+  { id: "history", label: "History", description: "Show clip count and open History" },
+  { id: "dashboard", label: "Dashboard", description: "Open the main Silent Voice window" },
+  { id: "notetaker", label: "Notetaker", description: "Jump straight to meeting transcripts" },
+  { id: "transcribe", label: "Transcribe", description: "Open audio/video file transcription" },
+  { id: "shortcuts", label: "Shortcuts", description: "Open hotkeys and text snippets" },
+  { id: "settings", label: "Settings", description: "Open app settings" },
+  { id: "appearance", label: "Appearance", description: "Open colors and quick-wheel settings" },
+  { id: "hide_pill", label: "Hide pill", description: "Hide the floating pill to the tray" },
+];
 
 export interface QuickModelItem {
   id: string;
@@ -44,6 +74,9 @@ export interface QuickLangItem {
 }
 
 export interface QuickMenuSnapshot {
+  wheelEnabled: boolean;
+  wheelSize: number;
+  wheelItems: QuickWheelItemId[];
   activeSttModel: string;
   sttCloudProviderId: string | null;
   models: QuickModelItem[];
@@ -128,9 +161,6 @@ export function buildQuickMenuSnapshot(meetingRecording: boolean): QuickMenuSnap
   const { downloaded } = useModelStore.getState();
   const historyCount = useHistoryStore.getState().entries.length;
 
-  // Build list of available models: downloaded local STT models first, plus
-  // configured cloud STT providers. Fall back to the active model if none are
-  // marked downloaded yet (e.g. browser preview).
   const models: QuickModelItem[] = [];
   for (const m of STT_MODELS) {
     if (downloaded.has(m.id) || m.id === settings.active_stt_model) {
@@ -164,7 +194,6 @@ export function buildQuickMenuSnapshot(meetingRecording: boolean): QuickMenuSnap
     }
   }
 
-  // Keep up to 7 styles so the sub-wheel stays spacious (plus Back petal = 8 max).
   const pinnedFirst = [
     ...modes.filter((m) => m.id === settings.active_mode_id || m.pinned),
     ...modes.filter((m) => m.id !== settings.active_mode_id && !m.pinned),
@@ -182,7 +211,6 @@ export function buildQuickMenuSnapshot(meetingRecording: boolean): QuickMenuSnap
     if (uniqueModes.length >= 6) break;
   }
 
-  // Build quick languages, always ensuring the user's current language is included.
   const langCodes = [...DEFAULT_QUICK_LANGS];
   if (settings.language && !langCodes.includes(settings.language)) {
     langCodes.splice(1, 0, settings.language);
@@ -195,7 +223,27 @@ export function buildQuickMenuSnapshot(meetingRecording: boolean): QuickMenuSnap
     return { code, label, shortCode: shortLangCode(code) };
   });
 
+  const validIds = new Set(QUICK_WHEEL_CATALOG.map((c) => c.id));
+  const rawItems = Array.isArray(settings.quick_wheel_items)
+    ? settings.quick_wheel_items.filter((id) => validIds.has(id))
+    : [];
+  const wheelItems: QuickWheelItemId[] =
+    rawItems.length >= QUICK_WHEEL_MIN_ITEMS
+      ? rawItems.slice(0, QUICK_WHEEL_MAX_ITEMS)
+      : [...DEFAULT_SETTINGS.quick_wheel_items];
+
+  const wheelSize = Math.max(
+    QUICK_WHEEL_MIN_SIZE,
+    Math.min(
+      QUICK_WHEEL_MAX_SIZE,
+      Math.round(settings.quick_wheel_size || DEFAULT_SETTINGS.quick_wheel_size)
+    )
+  );
+
   return {
+    wheelEnabled: settings.quick_wheel_enabled ?? true,
+    wheelSize,
+    wheelItems,
     activeSttModel: settings.active_stt_model,
     sttCloudProviderId: settings.stt_cloud_provider_id,
     models: models.slice(0, 6),
@@ -212,6 +260,9 @@ export function buildQuickMenuSnapshot(meetingRecording: boolean): QuickMenuSnap
 /** Mounted in the main dashboard window: keeps the overlay quick-menu in sync
  *  with real app state and executes any action clicked in the radial wheel. */
 export function useQuickMenuBridge(): void {
+  const wheelEnabled = useSettingsStore((s) => s.settings.quick_wheel_enabled);
+  const wheelSize = useSettingsStore((s) => s.settings.quick_wheel_size);
+  const wheelItems = useSettingsStore((s) => s.settings.quick_wheel_items);
   const activeSttModel = useSettingsStore((s) => s.settings.active_stt_model);
   const sttCloudProviderId = useSettingsStore((s) => s.settings.stt_cloud_provider_id);
   const activeModeId = useSettingsStore((s) => s.settings.active_mode_id);
@@ -308,6 +359,9 @@ export function useQuickMenuBridge(): void {
       unAct.then((f) => f());
     };
   }, [
+    wheelEnabled,
+    wheelSize,
+    wheelItems,
     activeSttModel,
     sttCloudProviderId,
     activeModeId,

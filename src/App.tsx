@@ -36,7 +36,7 @@ import {
   GearIcon,
   HistoryIcon,
   GuideIcon,
-  ThemeIcon,
+  AppearanceIcon,
   ProgressIcon,
   TranscribeIcon,
   KeyboardIcon,
@@ -55,7 +55,7 @@ const NAV = [
   { to: "/notetaker", label: "Notetaker", Icon: NotetakerIcon },
   { to: "/models", label: "Model Store", Icon: StoreIcon },
   { to: "/modes", label: "Writing styles", Icon: ModesIcon },
-  { to: "/theme", label: "Theme", Icon: ThemeIcon },
+  { to: "/theme", label: "Appearance", Icon: AppearanceIcon },
   { to: "/shortcuts", label: "Shortcuts", Icon: KeyboardIcon },
   { to: "/settings", label: "Settings", Icon: GearIcon },
   { to: "/history", label: "History", Icon: HistoryIcon },
@@ -315,6 +315,7 @@ function Dashboard() {
           <Route path="/models" element={<ModelStore />} />
           <Route path="/modes" element={<Modes />} />
           <Route path="/theme" element={<Theme />} />
+          <Route path="/appearance" element={<Navigate to="/theme" replace />} />
           <Route path="/api" element={<ApiKeys />} />
           <Route path="/settings" element={<Settings />} />
           <Route path="/shortcuts" element={<Shortcuts />} />

@@ -276,7 +276,26 @@ export interface Settings {
 
   popup_surface: PopupSurface;  // card background for the inline-proofread popup
   app_theme: AppTheme;
+  quick_wheel_enabled: boolean; // left-click the floating pill to open the circular Petal Iris quick wheel
+  quick_wheel_size: number;     // diameter in logical px (300–560) for the circular quick wheel
+  quick_wheel_items: QuickWheelItemId[]; // ordered clockwise controls shown on the quick wheel (3–8)
 }
+
+export type QuickWheelItemId =
+  | "model"
+  | "mode"
+  | "lang"
+  | "meeting"
+  | "tts"
+  | "grammar"
+  | "history"
+  | "dashboard"
+  | "transcribe"
+  | "notetaker"
+  | "shortcuts"
+  | "settings"
+  | "appearance"
+  | "hide_pill";
 
 // Accent palettes for the grammar-suggestion popup (surface stays dark; only
 // the accent swaps). Order matches squiggle.rs PALETTES.

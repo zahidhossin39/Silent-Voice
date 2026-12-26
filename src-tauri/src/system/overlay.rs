@@ -1,5 +1,5 @@
 use crate::AppState;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
@@ -11,6 +11,10 @@ use std::sync::atomic::AtomicIsize;
 /// `Moved` listener from overwriting the user's saved pill position with the
 /// clamped radial position, and enables blur-to-dismiss.
 static RADIAL_OPEN: AtomicBool = AtomicBool::new(false);
+/// True during the ~25ms atomic hide -> reshape -> reveal transition so the
+/// 2s keep-alive loop doesn't prematurely show an un-painted frame.
+static RESHAPING: AtomicBool = AtomicBool::new(false);
+static REVEAL_GEN: AtomicU64 = AtomicU64::new(0);
 /// The pill's physical center right before expanding into the radial wheel,
 /// restored on close so edge-clamping never makes the pill drift.
 static SAVED_PILL_CENTER: Mutex<Option<(i32, i32)>> = Mutex::new(None);
@@ -147,7 +151,7 @@ pub fn create_overlay(app: &AppHandle) -> tauri::Result<()> {
             }
         }
         tauri::WindowEvent::Focused(false) => {
-            if RADIAL_OPEN.load(Ordering::Relaxed) {
+            if RADIAL_OPEN.load(Ordering::Relaxed) && !RESHAPING.load(Ordering::Relaxed) {
                 let _ = win_clone.emit("overlay://blur", ());
             }
         }
@@ -368,9 +372,81 @@ fn apply_size(win: &tauri::WebviewWindow, width: f64, height: f64, center: (i32,
     round_corners(win, new_w, new_h);
 }
 
+#[cfg(windows)]
+fn hide_window_now(win: &tauri::WebviewWindow) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE};
+    let Ok(handle) = win.hwnd() else { return };
+    unsafe {
+        let _ = ShowWindow(HWND(handle.0 as *mut core::ffi::c_void), SW_HIDE);
+    }
+}
+
+#[cfg(not(windows))]
+fn hide_window_now(win: &tauri::WebviewWindow) {
+    let _ = win.hide();
+}
+
+#[cfg(windows)]
+fn show_window_noactivate(win: &tauri::WebviewWindow) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_SHOWNOACTIVATE};
+    let Ok(handle) = win.hwnd() else { return };
+    unsafe {
+        let _ = ShowWindow(HWND(handle.0 as *mut core::ffi::c_void), SW_SHOWNOACTIVATE);
+    }
+}
+
+#[cfg(not(windows))]
+fn show_window_noactivate(win: &tauri::WebviewWindow) {
+    let _ = win.show();
+}
+
+/// Reveal the overlay after an atomic reshape once the frontend has swapped its
+/// DOM for the new size. Safe to call multiple times (idempotent).
+pub fn reveal_overlay(app: &AppHandle, focus: bool) {
+    REVEAL_GEN.fetch_add(1, Ordering::SeqCst);
+    RESHAPING.store(false, Ordering::SeqCst);
+    let hidden = app
+        .try_state::<AppState>()
+        .map(|s| s.overlay_hidden.load(Ordering::Relaxed))
+        .unwrap_or(false);
+    if hidden {
+        return;
+    }
+    let Some(win) = app.get_webview_window(OVERLAY_LABEL) else {
+        return;
+    };
+    if focus {
+        let _ = win.show();
+        raise_topmost(&win);
+        let _ = win.set_focus();
+    } else {
+        show_window_noactivate(&win);
+        raise_topmost(&win);
+    }
+}
+
+/// Safety fallback so a hidden reshaping window can never stay invisible if JS
+/// fails to call `reveal_overlay`.
+fn schedule_reveal_fallback(app: &AppHandle, my_gen: u64, focus: bool) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(90)).await;
+        if REVEAL_GEN.load(Ordering::SeqCst) == my_gen {
+            let app2 = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                if REVEAL_GEN.load(Ordering::SeqCst) == my_gen {
+                    reveal_overlay(&app2, focus);
+                }
+            });
+        }
+    });
+}
+
 /// Resize the overlay window and switch between the rectangular/pill shape and
 /// the circular Petal Iris quick-menu shape, preserving the user's saved pill
-/// center with zero drift even when the radial menu clamps away from an edge.
+/// center with zero drift and zero intermediate square-frame flashes on Windows.
 pub fn set_shape_and_size(app: &AppHandle, target_w: f64, target_h: f64, circular: bool) {
     // Bump the generation so any legacy in-flight tween exits immediately.
     if let Some(state) = app.try_state::<AppState>() {
@@ -401,6 +477,13 @@ pub fn set_shape_and_size(app: &AppHandle, target_w: f64, target_h: f64, circula
         let new_w = (target_w * scale).round() as i32;
         let new_h = (target_h * scale).round() as i32;
         let size = tauri::LogicalSize::new(target_w, target_h);
+
+        // Hide BEFORE resizing + clipping so DWM never composites an unclipped
+        // square frame or a stretched pill frame while transitioning.
+        let my_gen = REVEAL_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+        RESHAPING.store(true, Ordering::SeqCst);
+        hide_window_now(&win);
+
         #[cfg(target_os = "linux")]
         {
             let _ = win.set_min_size(None::<tauri::Size>);
@@ -415,8 +498,10 @@ pub fn set_shape_and_size(app: &AppHandle, target_w: f64, target_h: f64, circula
         let (x, y) = clamp_to_monitor(&win, center, new_w, new_h);
         let _ = win.set_position(tauri::PhysicalPosition::new(x, y));
         apply_circular_region(&win, new_w, new_h);
-        raise_topmost(&win);
-        let _ = win.set_focus();
+
+        // Frontend calls `reveal_overlay(true)` once React mounts the wheel;
+        // this 90ms safety net guarantees it can never stay hidden.
+        schedule_reveal_fallback(app, my_gen, true);
         return;
     }
 
@@ -440,11 +525,18 @@ pub fn set_shape_and_size(app: &AppHandle, target_w: f64, target_h: f64, circula
     }
 
     if was_open {
+        // Hide FIRST while still clipped as a circle — eliminates BOTH the
+        // black square-corners frame (clear_window_region before shrink) AND
+        // the giant 456×456 pill frame while React swaps back to RecordingOverlay!
+        let my_gen = REVEAL_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+        RESHAPING.store(true, Ordering::SeqCst);
+        hide_window_now(&win);
         clear_window_region(&win);
-    }
-    apply_size(&win, target_w, target_h, center);
-    if was_open {
+        apply_size(&win, target_w, target_h, center);
         restore_prev_foreground();
+        schedule_reveal_fallback(app, my_gen, false);
+    } else {
+        apply_size(&win, target_w, target_h, center);
     }
 }
 
@@ -558,6 +650,9 @@ pub fn schedule_autohide(app: &AppHandle) {
 /// With an opaque window this just guards against another window stealing the
 /// topmost slot — it can no longer go invisible.
 pub fn ensure_visible(app: &AppHandle) {
+    if RESHAPING.load(Ordering::Relaxed) {
+        return;
+    }
     let hidden = app
         .try_state::<AppState>()
         .map(|s| s.overlay_hidden.load(Ordering::Relaxed))

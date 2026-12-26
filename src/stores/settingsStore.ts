@@ -131,6 +131,18 @@ export const DEFAULT_SETTINGS: Settings = {
 
   popup_surface: "dark",
   app_theme: "orange",
+  quick_wheel_enabled: true,
+  quick_wheel_size: 420,
+  quick_wheel_items: [
+    "model",
+    "mode",
+    "lang",
+    "meeting",
+    "tts",
+    "grammar",
+    "history",
+    "dashboard",
+  ],
 };
 
 interface SettingsState {
@@ -330,6 +342,25 @@ export const useSettingsStore = create<SettingsState>()(
         }
         if (!isValidAccelerator(mergedSettings.tts_hotkey)) {
           mergedSettings.tts_hotkey = DEFAULT_SETTINGS.tts_hotkey;
+        }
+        if (
+          typeof mergedSettings.quick_wheel_size !== "number" ||
+          Number.isNaN(mergedSettings.quick_wheel_size)
+        ) {
+          mergedSettings.quick_wheel_size = DEFAULT_SETTINGS.quick_wheel_size;
+        } else {
+          mergedSettings.quick_wheel_size = Math.max(
+            300,
+            Math.min(560, Math.round(mergedSettings.quick_wheel_size))
+          );
+        }
+        if (
+          !Array.isArray(mergedSettings.quick_wheel_items) ||
+          mergedSettings.quick_wheel_items.length < 3
+        ) {
+          mergedSettings.quick_wheel_items = [...DEFAULT_SETTINGS.quick_wheel_items];
+        } else {
+          mergedSettings.quick_wheel_items = mergedSettings.quick_wheel_items.slice(0, 8);
         }
         // Reconcile modes with the shipped built-ins. A persisted built-in the
         // user hasn't touched is refreshed from BUILTIN_MODES so prompt fixes

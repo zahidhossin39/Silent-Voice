@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import RecordingOverlay from "./RecordingOverlay";
-import PetalQuickMenu, { RADIAL_WINDOW_SIZE } from "./PetalQuickMenu";
+import PetalQuickMenu, { DEFAULT_RADIAL_SIZE } from "./PetalQuickMenu";
 import {
   emitEvent,
   listenEvent,
   setOverlayMode,
+  revealOverlay,
   hideSelfWindow,
   quitApp,
   openDashboardRoute,
@@ -32,13 +33,12 @@ export type TtsState = "idle" | "synthesizing" | "speaking" | "paused";
 // all dictation states — resizing a WebView2 window is unavoidably janky on
 // Windows, so every idle/recording/processing transition is a CSS animation
 // inside the pill instead. Discrete popups (Petal Iris radial menu, right-click
-// menu, TTS bar) snap in one step.
+// menu, TTS bar) snap atomically while hidden so no intermediate square frame
+// can ever flash on Windows.
 const PILL = { w: 58, h: 22 };
 const MENU = { w: 190, h: 152 };
 const TTS_BAR = { w: 132, h: 30 };
 
-// Near-black pill fill (darker than the app surface) — matches the reference
-// look: compact dark capsule + subtle outline + orange waveform.
 const PILL_BG = "#0e1116";
 const RADIAL_BG = "#11110c";
 
@@ -55,39 +55,93 @@ export default function OverlayApp() {
   // Track pointer down vs drag on the compact pill so left-click opens the
   // Petal Iris menu while dragging > 4px moves the pill natively.
   const dragRef = useRef<{ x: number; y: number; dragged: boolean } | null>(null);
+  const radialOpenRef = useRef(false);
+  const transitioningRef = useRef(false);
+  const revealTimerRef = useRef<number | null>(null);
+  const snapshotRef = useRef(snapshot);
+  snapshotRef.current = snapshot;
+  const ttsRef = useRef(tts);
+  ttsRef.current = tts;
 
   const ttsControls =
     (tts === "speaking" || tts === "paused") && state === "idle" && !radialOpen;
 
-  // Windows: opaque dark fill (this window is the pill; DWM rounds its corners,
-  // or Win32 elliptic region clips it to a circle while Petal Iris is open).
-  // macOS/Linux: the window is transparent, so the page stays transparent.
-  useEffect(() => {
+  const applyDocBg = useCallback((isRadial: boolean) => {
     const isWin = navigator.userAgent.includes("Windows");
-    const bg = isWin ? (radialOpen ? RADIAL_BG : PILL_BG) : "transparent";
+    const bg = isWin ? (isRadial ? RADIAL_BG : PILL_BG) : "transparent";
     document.documentElement.style.background = bg;
     document.body.style.background = bg;
     document.body.style.overflow = "hidden";
-  }, [radialOpen]);
+  }, []);
+
+  useEffect(() => {
+    applyDocBg(radialOpen);
+  }, [radialOpen, applyDocBg]);
+
+  const scheduleReveal = useCallback((focus: boolean, delayMs = 24) => {
+    if (revealTimerRef.current) window.clearTimeout(revealTimerRef.current);
+    revealTimerRef.current = window.setTimeout(() => {
+      revealTimerRef.current = null;
+      void revealOverlay(focus);
+    }, delayMs);
+  }, []);
+
+  /** Atomically hide -> reshape to circular wheel -> mount wheel -> reveal.
+   *  Zero unclipped square frame and full clockwise bloom from frame 0. */
+  const openRadial = useCallback(async () => {
+    if (radialOpenRef.current || transitioningRef.current) return;
+    if (!snapshotRef.current.wheelEnabled) return;
+    transitioningRef.current = true;
+    const size = snapshotRef.current.wheelSize || DEFAULT_RADIAL_SIZE;
+    try {
+      setMenuOpen(false);
+      void emitEvent(QUICKMENU_REQUEST_EVENT, null);
+      applyDocBg(true);
+      await setOverlayMode(size, size, true);
+      radialOpenRef.current = true;
+      setRadialOpen(true);
+      scheduleReveal(true, 26);
+    } finally {
+      transitioningRef.current = false;
+    }
+  }, [applyDocBg, scheduleReveal]);
+
+  /** Atomically hide circular wheel -> clear region & shrink to pill ->
+   *  swap React back to pill -> reveal. Eliminates BOTH the black square
+   *  corners frame AND the giant 456×456 stretched pill frame on close! */
+  const closeRadial = useCallback(async () => {
+    if (!radialOpenRef.current || transitioningRef.current) return;
+    transitioningRef.current = true;
+    const target =
+      (ttsRef.current === "speaking" || ttsRef.current === "paused")
+        ? TTS_BAR
+        : PILL;
+    try {
+      await setOverlayMode(target.w, target.h, false);
+      radialOpenRef.current = false;
+      applyDocBg(false);
+      setRadialOpen(false);
+      scheduleReveal(false, 24);
+    } finally {
+      transitioningRef.current = false;
+    }
+  }, [applyDocBg, scheduleReveal]);
 
   useEffect(() => {
     const unlisten = listenEvent<{ state: RecordingState }>(
       "pipeline://state",
       (p) => {
         setState(p.state);
-        // If dictation starts while Petal Iris is open, collapse immediately so
-        // the pill shows the live waveform without getting in the way.
-        if (p.state !== "idle") setRadialOpen(false);
+        if (p.state !== "idle" && radialOpenRef.current) {
+          void closeRadial();
+        }
       }
     );
     return () => {
       unlisten.then((f) => f());
     };
-  }, []);
+  }, [closeRadial]);
 
-  // Live app-accent changes from the main window (this pill has its own store
-  // instance, so it never sees the dashboard's setSettings). The waveform is
-  // bg-sv-accent, so re-pointing the accent tokens recolors it instantly.
   useEffect(() => {
     const unlisten = listenEvent<AppTheme>("app-theme://changed", (id) =>
       applyAppTheme(id)
@@ -97,7 +151,6 @@ export default function OverlayApp() {
     };
   }, []);
 
-  // Live mic loudness (0–100) drives the recording waveform's bar heights.
   useEffect(() => {
     const unlisten = listenEvent<number>("pipeline://level", (v) => setLevel(v));
     return () => {
@@ -105,8 +158,6 @@ export default function OverlayApp() {
     };
   }, []);
 
-  // Read-aloud (TTS) state — shows a distinct blue waveform in the pill so
-  // the user can see TTS is working (and tell it apart from dictation).
   useEffect(() => {
     const unlisten = listenEvent<TtsState>("tts://state", (p) => setTts(p));
     return () => {
@@ -117,37 +168,48 @@ export default function OverlayApp() {
   // Keep live quick-menu snapshot synced from the main window.
   useEffect(() => {
     const un = listenEvent<QuickMenuSnapshot>(QUICKMENU_STATE_EVENT, (next) => {
+      const prevSize = snapshotRef.current.wheelSize;
       setSnapshot(next);
+      // If the user disables the wheel or drags the size slider while open, apply live.
+      if (radialOpenRef.current) {
+        if (!next.wheelEnabled) {
+          void closeRadial();
+        } else if (next.wheelSize !== prevSize) {
+          void setOverlayMode(next.wheelSize, next.wheelSize, true).then(() =>
+            scheduleReveal(true, 20)
+          );
+        }
+      }
     });
     void emitEvent(QUICKMENU_REQUEST_EVENT, null);
     return () => {
       un.then((f) => f());
     };
-  }, []);
+  }, [closeRadial, scheduleReveal]);
 
   // Auto-dismiss Petal Iris when clicking outside the circular dial.
   useEffect(() => {
     const un = listenEvent<void>("overlay://blur", () => {
-      setRadialOpen(false);
+      if (radialOpenRef.current) {
+        void closeRadial();
+      }
     });
     return () => {
       un.then((f) => f());
     };
-  }, []);
+  }, [closeRadial]);
 
-  // Window resize + shape switch only when a discrete mode opens/closes.
+  // Non-radial window sizing (context menu and TTS control bar).
   useEffect(() => {
-    if (radialOpen) {
-      void emitEvent(QUICKMENU_REQUEST_EVENT, null);
-      void setOverlayMode(RADIAL_WINDOW_SIZE, RADIAL_WINDOW_SIZE, true);
-    } else if (menuOpen) {
+    if (radialOpen || radialOpenRef.current) return;
+    if (menuOpen) {
       void setOverlayMode(MENU.w, MENU.h, false);
     } else if (ttsControls) {
       void setOverlayMode(TTS_BAR.w, TTS_BAR.h, false);
     } else {
       void setOverlayMode(PILL.w, PILL.h, false);
     }
-  }, [radialOpen, menuOpen, ttsControls]);
+  }, [menuOpen, ttsControls, radialOpen]);
 
   const handleAction = (action: QuickMenuAction) => {
     void emitEvent(QUICKMENU_ACTION_EVENT, action);
@@ -156,20 +218,28 @@ export default function OverlayApp() {
   const handleReadAloud = () => {
     if (tts !== "idle") {
       void ttsStop();
-      setRadialOpen(false);
+      void closeRadial();
       return;
     }
     // Close first so Rust restores focus to the user's previous app on Windows,
     // allowing Ctrl+C inside tts_read_selection to copy their highlighted text.
-    setRadialOpen(false);
-    window.setTimeout(() => {
-      void ttsReadSelection();
-    }, 90);
+    void closeRadial().then(() => {
+      window.setTimeout(() => {
+        void ttsReadSelection();
+      }, 90);
+    });
   };
 
   const handleOpenRoute = (route: string) => {
-    setRadialOpen(false);
-    void openDashboardRoute(route);
+    void closeRadial().then(() => {
+      void openDashboardRoute(route);
+    });
+  };
+
+  const handleHidePill = () => {
+    void closeRadial().then(() => {
+      void hideSelfWindow();
+    });
   };
 
   const onPillPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -195,8 +265,8 @@ export default function OverlayApp() {
     const d = dragRef.current;
     dragRef.current = null;
     if (!d || d.dragged || e.button !== 0) return;
-    if (state === "idle" && !menuOpen && !ttsControls) {
-      setRadialOpen(true);
+    if (state === "idle" && !menuOpen && !ttsControls && snapshotRef.current.wheelEnabled) {
+      void openRadial();
     }
   };
 
@@ -208,7 +278,8 @@ export default function OverlayApp() {
         onAction={handleAction}
         onReadAloud={handleReadAloud}
         onOpenRoute={handleOpenRoute}
-        onClose={() => setRadialOpen(false)}
+        onHidePill={handleHidePill}
+        onClose={() => void closeRadial()}
       />
     );
   }
@@ -221,14 +292,12 @@ export default function OverlayApp() {
       onPointerCancel={() => {
         dragRef.current = null;
       }}
-      // Tauri maximizes a resizable window on a double-click of its drag region,
-      // and on Linux the pill is resizable (min=max pins it, see overlay.rs).
       onMouseDown={(e) => {
         if (e.detail === 2) e.stopPropagation();
       }}
       onContextMenu={(e) => {
         e.preventDefault();
-        setRadialOpen(false);
+        if (radialOpenRef.current) void closeRadial();
         setMenuOpen(true);
       }}
       className={`flex h-full w-full items-center justify-center overflow-hidden ${
@@ -238,9 +307,10 @@ export default function OverlayApp() {
     >
       {menuOpen ? (
         <ContextMenu
+          wheelEnabled={snapshot.wheelEnabled}
           onOpenQuickMenu={() => {
             setMenuOpen(false);
-            setRadialOpen(true);
+            void openRadial();
           }}
           onHide={() => {
             setMenuOpen(false);
@@ -282,11 +352,13 @@ function TtsControlBar({ tts }: { tts: TtsState }) {
 }
 
 function ContextMenu({
+  wheelEnabled,
   onOpenQuickMenu,
   onHide,
   onQuit,
   onClose,
 }: {
+  wheelEnabled: boolean;
   onOpenQuickMenu: () => void;
   onHide: () => void;
   onQuit: () => void;
@@ -295,7 +367,9 @@ function ContextMenu({
   return (
     <div className="w-full p-1.5">
       <div className="overflow-hidden rounded-lg border border-sv-border bg-sv-surface">
-        <MenuButton label="◎  Quick wheel" onClick={onOpenQuickMenu} />
+        {wheelEnabled && (
+          <MenuButton label="◎  Quick wheel" onClick={onOpenQuickMenu} />
+        )}
         <MenuButton label="✕  Hide overlay" onClick={onHide} />
         <MenuButton label="↩  Dismiss menu" onClick={onClose} />
         <div className="h-px bg-sv-border" />

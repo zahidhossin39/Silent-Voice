@@ -96,17 +96,19 @@ export function GuideIcon({ className }: IconProps) {
   );
 }
 
-export function ThemeIcon({ className }: IconProps) {
-  // Artist's palette — reads clearly as "colors / appearance".
+export function AppearanceIcon({ className }: IconProps) {
+  // Crisp paintbrush + four-point sparkle — reads immediately as Appearance /
+  // visual customization at 18px and matches the clean line weight of the nav.
   return (
     <svg {...base} className={className}>
-      <path d="M12 3.5c-4.7 0-8.5 3.6-8.5 8s3.8 7 8.5 7c1.4 0 2-.9 2-1.8 0-.5-.2-.9-.5-1.2-.3-.3-.5-.7-.5-1.1 0-.9.7-1.6 1.6-1.6h1.1c2.4 0 4.3-1.9 4.3-4.3 0-3.9-3.6-7-8-7z" />
-      <circle cx="7.5" cy="11" r="1" fill="currentColor" stroke="none" />
-      <circle cx="12" cy="8" r="1" fill="currentColor" stroke="none" />
-      <circle cx="16" cy="11" r="1" fill="currentColor" stroke="none" />
+      <path d="M18.6 3.9a2.1 2.1 0 0 1 2.9 2.9l-8.4 8.4-3-3 8.5-8.3z" />
+      <path d="M10.1 12.2c-2.2-.3-4.1.9-4.5 3.1-.3 1.5-.9 2.5-2.1 3.1 1.6.9 3.7 1.1 5.5.4 1.8-.7 3.1-2.2 3.1-4.1" />
+      <path d="M6.5 4.2v3M5 5.7h3" strokeWidth={1.6} />
     </svg>
   );
 }
+
+export const ThemeIcon = AppearanceIcon;
 
 export function ProgressIcon({ className }: IconProps) {
   // A rising trend line over a baseline: "how you're doing over time".
