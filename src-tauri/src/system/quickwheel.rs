@@ -21,7 +21,9 @@ const MAX_SIZE: f64 = 560.0;
 
 static WHEEL_OPEN: AtomicBool = AtomicBool::new(false);
 static BLUR_GRACE_UNTIL: AtomicU64 = AtomicU64::new(0);
-static CURRENT_SIZE: Mutex<f64> = Mutex::new(DEFAULT_SIZE);
+/// Tracks `(logical_size, physical_px)` last applied to the quickwheel window
+/// so both slider changes AND mixed-DPI monitor switches refresh `CreateEllipticRgn`.
+static CURRENT_DIMS: Mutex<Option<(f64, i32)>> = Mutex::new(None);
 
 fn now_ms() -> u64 {
     static START: OnceLock<Instant> = OnceLock::new();
@@ -122,6 +124,7 @@ fn hide_instant(win: &tauri::WebviewWindow) {
 #[cfg(windows)]
 fn focus_external_window(win: &tauri::WebviewWindow) {
     use windows::Win32::Foundation::HWND;
+    use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
     use windows::Win32::UI::WindowsAndMessaging::{
         GetWindow, GetWindowLongW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
         SetForegroundWindow, GWL_EXSTYLE, GW_HWNDNEXT, WS_EX_TOOLWINDOW,
@@ -144,6 +147,20 @@ fn focus_external_window(win: &tauri::WebviewWindow) {
             }
             let ex = GetWindowLongW(cur, GWL_EXSTYLE) as u32;
             if (ex & WS_EX_TOOLWINDOW.0) != 0 {
+                continue;
+            }
+            // Skip invisible cloaked Win11 UWP/system windows (Settings, Movies & TV,
+            // TextInputHost) that report IsWindowVisible == TRUE while hidden.
+            let mut cloaked: u32 = 0;
+            if DwmGetWindowAttribute(
+                cur,
+                DWMWA_CLOAKED,
+                &mut cloaked as *mut _ as *mut core::ffi::c_void,
+                std::mem::size_of_val(&cloaked) as u32,
+            )
+            .is_ok()
+                && cloaked != 0
+            {
                 continue;
             }
             let mut pid: u32 = 0;
@@ -229,16 +246,26 @@ pub fn create_quickwheel(app: &AppHandle) -> tauri::Result<()> {
 
     disable_dwm_transitions(&win);
     apply_circular_region(&win, phys, phys);
+    if let Ok(mut dims) = CURRENT_DIMS.lock() {
+        *dims = Some((DEFAULT_SIZE, phys));
+    }
 
     let app_handle = app.clone();
-    win.on_window_event(move |event| {
-        if let tauri::WindowEvent::Focused(false) = event {
+    win.on_window_event(move |event| match event {
+        tauri::WindowEvent::Focused(false) => {
             if WHEEL_OPEN.load(Ordering::Relaxed)
                 && now_ms() >= BLUR_GRACE_UNTIL.load(Ordering::Relaxed)
             {
                 close(&app_handle, false);
             }
         }
+        // Pressing Alt+F4 while the wheel has focus hides it instead of
+        // destroying the pre-warmed window.
+        tauri::WindowEvent::CloseRequested { api, .. } => {
+            api.prevent_close();
+            close(&app_handle, true);
+        }
+        _ => {}
     });
 
     Ok(())
@@ -247,18 +274,21 @@ pub fn create_quickwheel(app: &AppHandle) -> tauri::Result<()> {
 fn apply_size_and_region(win: &tauri::WebviewWindow, size: f64) -> (i32, i32) {
     let scale = win.scale_factor().unwrap_or(1.0);
     let phys = (size * scale).round() as i32;
-    let changed = CURRENT_SIZE
+    let (logical_changed, phys_changed) = CURRENT_DIMS
         .lock()
         .map(|mut cur| {
-            let diff = (*cur - size).abs() >= 1.0;
-            if diff {
-                *cur = size;
+            let (l_diff, p_diff) = match *cur {
+                Some((prev_s, prev_p)) => ((prev_s - size).abs() >= 1.0, prev_p != phys),
+                None => (true, true),
+            };
+            if l_diff || p_diff {
+                *cur = Some((size, phys));
             }
-            diff
+            (l_diff, p_diff)
         })
-        .unwrap_or(true);
+        .unwrap_or((true, true));
 
-    if changed {
+    if logical_changed {
         let logical = tauri::LogicalSize::new(size, size);
         #[cfg(target_os = "linux")]
         {
@@ -271,6 +301,8 @@ fn apply_size_and_region(win: &tauri::WebviewWindow, size: f64) -> (i32, i32) {
             let _ = win.set_min_size(Some(logical));
             let _ = win.set_max_size(Some(logical));
         }
+    }
+    if logical_changed || phys_changed {
         apply_circular_region(win, phys, phys);
     }
 

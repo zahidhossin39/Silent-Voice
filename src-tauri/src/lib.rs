@@ -1963,8 +1963,21 @@ pub fn run() {
             transcripts::mark_interrupted();
             tray::build_tray(app.handle())?;
             overlay::create_overlay(app.handle())?;
-            let _ = system::quickwheel::create_quickwheel(app.handle());
             logging::log_info("app", "tray and overlay ready");
+            // Pre-warm the hidden circular quickwheel AFTER startup finishes on
+            // Windows so it never blocks boot or Linux Xvfb CI smoke checks
+            // (macOS/Linux create it lazily on first click).
+            #[cfg(windows)]
+            {
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+                    let h2 = handle.clone();
+                    let _ = handle.run_on_main_thread(move || {
+                        let _ = system::quickwheel::create_quickwheel(&h2);
+                    });
+                });
+            }
 
             // Transcribe-a-file check on a real file, no UI needed: waits for the
             // dashboard to push the user's settings (model, language) first.

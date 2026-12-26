@@ -115,9 +115,15 @@ export default function App() {
         {!hydrated ? null : !onboarded ? <Onboarding /> : <Dashboard />}
       </div>
       <DownloadEvents />
+      <QuickMenuBridge />
       <Announcer />
     </div>
   );
+}
+
+function QuickMenuBridge() {
+  useQuickMenuBridge();
+  return null;
 }
 
 // Download progress for every model bar. Lives above Onboarding and the
@@ -177,7 +183,6 @@ function Dashboard() {
   usePipeline();
   useRuntimeSync();
   useAutoVoiceDetection();
-  useQuickMenuBridge();
 
   useEffect(() => {
     refresh();
