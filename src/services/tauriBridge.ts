@@ -44,6 +44,26 @@ export async function setOverlaySize(w: number, h: number): Promise<void> {
   }
 }
 
+/** Resize the overlay window and switch between pill/rect and circular radial dial. */
+export async function setOverlayMode(w: number, h: number, circular: boolean): Promise<void> {
+  if (!isTauri()) return;
+  try {
+    await invoke<void>("set_overlay_mode", { width: w, height: h, circular });
+  } catch (e) {
+    console.warn("set_overlay_mode failed", e);
+  }
+}
+
+/** Bring the main dashboard window to the front and navigate to a route (e.g. "/home", "/history"). */
+export async function openDashboardRoute(route = "/home"): Promise<void> {
+  if (!isTauri()) return;
+  try {
+    await invoke<void>("open_dashboard_route", { route });
+  } catch (e) {
+    console.warn("open_dashboard_route failed", e);
+  }
+}
+
 /** Hide the overlay via the backend (sets the user-hidden flag so the
  * keep-alive loop won't bring it back). Re-show via the tray menu. */
 /** True when pacman/yay owns this install, so the built-in updater stays off. */
@@ -465,6 +485,11 @@ export async function setPopupSurface(surface: string): Promise<void> {
   } catch (e) {
     console.warn("set_popup_surface failed", e);
   }
+}
+
+export async function ttsReadSelection(): Promise<void> {
+  if (!isTauri()) return;
+  await invoke<void>("tts_read_selection");
 }
 
 export async function ttsStop(): Promise<void> {

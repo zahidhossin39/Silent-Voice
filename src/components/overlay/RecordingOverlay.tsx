@@ -60,9 +60,8 @@ export default function RecordingOverlay({
 
   return (
     <div
-      data-tauri-drag-region
-      title="Drag to move · right-click for options"
-      className="flex h-full w-full cursor-move select-none items-center justify-center transition-all duration-300 ease-out"
+      title="Click for quick wheel · Drag to move · Right-click for options"
+      className="flex h-full w-full cursor-pointer select-none items-center justify-center transition-all duration-300 ease-out"
       style={{
         gap: idle || done ? "0px" : "2px",
       }}

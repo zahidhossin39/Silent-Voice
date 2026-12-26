@@ -1,7 +1,21 @@
 use crate::AppState;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 use std::time::Duration;
-use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
+
+#[cfg(windows)]
+use std::sync::atomic::AtomicIsize;
+
+/// True while the circular Petal Iris quick-menu is expanded. Keeps the
+/// `Moved` listener from overwriting the user's saved pill position with the
+/// clamped radial position, and enables blur-to-dismiss.
+static RADIAL_OPEN: AtomicBool = AtomicBool::new(false);
+/// The pill's physical center right before expanding into the radial wheel,
+/// restored on close so edge-clamping never makes the pill drift.
+static SAVED_PILL_CENTER: Mutex<Option<(i32, i32)>> = Mutex::new(None);
+#[cfg(windows)]
+static PREV_FOREGROUND: AtomicIsize = AtomicIsize::new(0);
 
 pub const OVERLAY_LABEL: &str = "overlay";
 // OPAQUE pill window. Opaque is the reliability choice: a transparent
@@ -111,8 +125,11 @@ pub fn create_overlay(app: &AppHandle) -> tauri::Result<()> {
     );
 
     let win_clone = win.clone();
-    win.on_window_event(move |event| {
-        if let tauri::WindowEvent::Moved(_) = event {
+    win.on_window_event(move |event| match event {
+        tauri::WindowEvent::Moved(_) => {
+            if RADIAL_OPEN.load(Ordering::Relaxed) {
+                return;
+            }
             if let Some(center) = current_center(&win_clone) {
                 static LAST_POS: std::sync::Mutex<Option<(i32, i32)>> = std::sync::Mutex::new(None);
                 if let Ok(mut last) = LAST_POS.lock() {
@@ -129,6 +146,12 @@ pub fn create_overlay(app: &AppHandle) -> tauri::Result<()> {
                 }
             }
         }
+        tauri::WindowEvent::Focused(false) => {
+            if RADIAL_OPEN.load(Ordering::Relaxed) {
+                let _ = win_clone.emit("overlay://blur", ());
+            }
+        }
+        _ => {}
     });
 
     let _ = win.show();
@@ -179,6 +202,115 @@ pub(crate) fn round_corners(win: &tauri::WebviewWindow, w: i32, h: i32) {
 
 #[cfg(not(windows))]
 pub(crate) fn round_corners(_win: &tauri::WebviewWindow, _w: i32, _h: i32) {}
+
+/// Clip an opaque overlay window to a crisp circle on Windows using a Win32
+/// elliptic region (keeps `transparent(false)` so WebView2 never occlusion-blanks,
+/// while removing the square window corners around the circular Petal Iris dial).
+#[cfg(windows)]
+fn apply_circular_region(win: &tauri::WebviewWindow, w: i32, h: i32) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Graphics::Dwm::{
+        DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
+    };
+    use windows::Win32::Graphics::Gdi::{CreateEllipticRgn, SetWindowRgn};
+
+    let Ok(handle) = win.hwnd() else { return };
+    let hwnd = HWND(handle.0 as *mut core::ffi::c_void);
+    let pref = DWMWCP_DONOTROUND;
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            &pref as *const _ as *const core::ffi::c_void,
+            std::mem::size_of_val(&pref) as u32,
+        );
+        // Exclusive right/bottom bounds (0..w, 0..h) match the exact client circle.
+        let rgn = CreateEllipticRgn(0, 0, w, h);
+        let _ = SetWindowRgn(hwnd, rgn, true);
+    }
+}
+
+#[cfg(not(windows))]
+fn apply_circular_region(_win: &tauri::WebviewWindow, _w: i32, _h: i32) {}
+
+#[cfg(windows)]
+fn clear_window_region(win: &tauri::WebviewWindow) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Graphics::Gdi::{SetWindowRgn, HRGN};
+
+    let Ok(handle) = win.hwnd() else { return };
+    let hwnd = HWND(handle.0 as *mut core::ffi::c_void);
+    unsafe {
+        let _ = SetWindowRgn(hwnd, HRGN::default(), true);
+    }
+}
+
+#[cfg(not(windows))]
+fn clear_window_region(_win: &tauri::WebviewWindow) {}
+
+#[cfg(windows)]
+fn capture_prev_foreground(win: &tauri::WebviewWindow) {
+    use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+    let Ok(handle) = win.hwnd() else { return };
+    let self_raw = handle.0 as isize;
+    let fg = unsafe { GetForegroundWindow().0 as isize };
+    if fg != 0 && fg != self_raw {
+        PREV_FOREGROUND.store(fg, Ordering::SeqCst);
+    }
+}
+
+#[cfg(not(windows))]
+fn capture_prev_foreground(_win: &tauri::WebviewWindow) {}
+
+#[cfg(windows)]
+fn restore_prev_foreground() {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{IsWindow, SetForegroundWindow};
+    let raw = PREV_FOREGROUND.swap(0, Ordering::SeqCst);
+    if raw == 0 {
+        return;
+    }
+    let hwnd = HWND(raw as *mut core::ffi::c_void);
+    unsafe {
+        if IsWindow(hwnd).as_bool() {
+            let _ = SetForegroundWindow(hwnd);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn restore_prev_foreground() {}
+
+/// Clamp a top-left physical position so a (w × h) popup stays fully inside
+/// the monitor work area containing `center`.
+fn clamp_to_monitor(win: &tauri::WebviewWindow, center: (i32, i32), w: i32, h: i32) -> (i32, i32) {
+    let raw_x = center.0 - w / 2;
+    let raw_y = center.1 - h / 2;
+    let monitor = win
+        .available_monitors()
+        .ok()
+        .and_then(|list| {
+            list.into_iter().find(|m| {
+                let p = m.position();
+                let s = m.size();
+                center.0 >= p.x
+                    && center.0 <= p.x + s.width as i32
+                    && center.1 >= p.y
+                    && center.1 <= p.y + s.height as i32
+            })
+        })
+        .or_else(|| win.primary_monitor().ok().flatten());
+    let Some(m) = monitor else {
+        return (raw_x, raw_y);
+    };
+    let area = m.work_area();
+    let pad = (10.0 * m.scale_factor()).round() as i32;
+    let min_x = area.position.x + pad;
+    let min_y = area.position.y + pad;
+    let max_x = (area.position.x + area.size.width as i32 - w - pad).max(min_x);
+    let max_y = (area.position.y + area.size.height as i32 - h - pad).max(min_y);
+    (raw_x.clamp(min_x, max_x), raw_y.clamp(min_y, max_y))
+}
 
 /// Position the window at bottom-center of the primary monitor (bottom edge
 /// fixed, so growing for the menu extends upward).
@@ -236,12 +368,10 @@ fn apply_size(win: &tauri::WebviewWindow, width: f64, height: f64, center: (i32,
     round_corners(win, new_w, new_h);
 }
 
-/// Resize the overlay window, center-anchored, in ONE step. Window resizing
-/// on Windows/WebView2 repaints so slowly that any multi-step tween reads as
-/// flicker (tauri#4236, #6322) — smooth state transitions are done with CSS
-/// inside the fixed-size pill instead; this only fires for the right-click
-/// menu, where an instant snap looks like a popup opening.
-pub fn animate_resize(app: &AppHandle, target_w: f64, target_h: f64) {
+/// Resize the overlay window and switch between the rectangular/pill shape and
+/// the circular Petal Iris quick-menu shape, preserving the user's saved pill
+/// center with zero drift even when the radial menu clamps away from an edge.
+pub fn set_shape_and_size(app: &AppHandle, target_w: f64, target_h: f64, circular: bool) {
     // Bump the generation so any legacy in-flight tween exits immediately.
     if let Some(state) = app.try_state::<AppState>() {
         state.overlay_resize_gen.fetch_add(1, Ordering::SeqCst);
@@ -249,14 +379,82 @@ pub fn animate_resize(app: &AppHandle, target_w: f64, target_h: f64) {
     let Some(win) = app.get_webview_window(OVERLAY_LABEL) else {
         return;
     };
-    let Some(center) = current_center(&win) else {
-        return;
-    };
-    let (sw, sh) = current_logical_size(&win);
-    if (sw - target_w).abs() < 1.0 && (sh - target_h).abs() < 1.0 {
+
+    if circular {
+        let was_open = RADIAL_OPEN.swap(true, Ordering::SeqCst);
+        if !was_open {
+            if let Some(c) = current_center(&win) {
+                if let Ok(mut saved) = SAVED_PILL_CENTER.lock() {
+                    *saved = Some(c);
+                }
+            }
+            capture_prev_foreground(&win);
+        }
+        let center = SAVED_PILL_CENTER
+            .lock()
+            .ok()
+            .and_then(|g| *g)
+            .or_else(|| current_center(&win))
+            .unwrap_or((400, 400));
+
+        let scale = win.scale_factor().unwrap_or(1.0);
+        let new_w = (target_w * scale).round() as i32;
+        let new_h = (target_h * scale).round() as i32;
+        let size = tauri::LogicalSize::new(target_w, target_h);
+        #[cfg(target_os = "linux")]
+        {
+            let _ = win.set_min_size(None::<tauri::Size>);
+            let _ = win.set_max_size(None::<tauri::Size>);
+        }
+        let _ = win.set_size(size);
+        #[cfg(target_os = "linux")]
+        {
+            let _ = win.set_min_size(Some(size));
+            let _ = win.set_max_size(Some(size));
+        }
+        let (x, y) = clamp_to_monitor(&win, center, new_w, new_h);
+        let _ = win.set_position(tauri::PhysicalPosition::new(x, y));
+        apply_circular_region(&win, new_w, new_h);
+        raise_topmost(&win);
+        let _ = win.set_focus();
         return;
     }
+
+    let was_open = RADIAL_OPEN.swap(false, Ordering::SeqCst);
+    let center = if was_open {
+        SAVED_PILL_CENTER
+            .lock()
+            .ok()
+            .and_then(|mut g| g.take())
+            .or_else(|| current_center(&win))
+    } else {
+        current_center(&win)
+    };
+    let Some(center) = center else {
+        return;
+    };
+
+    let (sw, sh) = current_logical_size(&win);
+    if !was_open && (sw - target_w).abs() < 1.0 && (sh - target_h).abs() < 1.0 {
+        return;
+    }
+
+    if was_open {
+        clear_window_region(&win);
+    }
     apply_size(&win, target_w, target_h, center);
+    if was_open {
+        restore_prev_foreground();
+    }
+}
+
+/// Resize the overlay window, center-anchored, in ONE step. Window resizing
+/// on Windows/WebView2 repaints so slowly that any multi-step tween reads as
+/// flicker (tauri#4236, #6322) — smooth state transitions are done with CSS
+/// inside the fixed-size pill instead; this only fires for the right-click
+/// menu, where an instant snap looks like a popup opening.
+pub fn animate_resize(app: &AppHandle, target_w: f64, target_h: f64) {
+    set_shape_and_size(app, target_w, target_h, false);
 }
 
 /// Show the overlay and clear the user-hidden flag.

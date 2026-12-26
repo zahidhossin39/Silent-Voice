@@ -1698,6 +1698,21 @@ fn set_overlay_size(app: AppHandle, width: f64, height: f64) {
     system::overlay::animate_resize(&app, width, height);
 }
 
+#[tauri::command]
+fn set_overlay_mode(app: AppHandle, width: f64, height: f64, circular: bool) {
+    system::overlay::set_shape_and_size(&app, width, height, circular);
+}
+
+#[tauri::command]
+fn open_dashboard_route(app: AppHandle, route: String) {
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.show();
+        let _ = win.unminimize();
+        let _ = win.set_focus();
+        let _ = win.emit("nav://to", route);
+    }
+}
+
 /// Tell WebView2 to shed renderer memory while the dashboard is hidden in the
 /// tray, and go back to normal when it's shown (perf roadmap item 10).
 fn set_webview_memory_low(app: &AppHandle, low: bool) {
@@ -2230,6 +2245,8 @@ pub fn run() {
             notice_open_settings,
             show_overlay,
             set_overlay_size,
+            set_overlay_mode,
+            open_dashboard_route,
             hf::hf_search_models,
             hf::hf_model_details,
             hf::hf_piper_voices,

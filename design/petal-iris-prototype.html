@@ -1,0 +1,1492 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Silent Voice — Petal Iris Quick-Menu Prototype</title>
+  <!--
+    THROWAWAY UI PROTOTYPE (design/petal-iris-prototype.html)
+    Style study & Silent Voice adaptation of the 8-petal cream-wave radial wheel:
+      - Matte warm obsidian canvas (#11110c), matte charcoal outer wedges (#363430),
+        warm cream inner petals (#ece6e0), warm bone-white center orb (#f0eeea)
+      - Clockwise staggered bloom on open (~38ms per petal, spring overshoot)
+      - Independent per-petal liquid cream wave surge on hover + clip-path dual-layer text inversion
+      - Tactile squash-and-stretch click press (radially compresses + flares wider into gaps)
+      - Living 3D-projected center orb eyes that track the hovered wedge with sphere foreshortening
+        and blink naturally on gaze shifts, clicks, and idle pauses
+      - Real Silent Voice 8-petal quick controls with in-place sub-wheel drill-down + draggable pill + edge adaptation
+      - Switchable to "Reference Clone" mode (exact 8 items from the video) for 1:1 comparison
+  -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg-studio: #11110c;
+      --wedge-dark: #363430;
+      --wedge-dark-hover: #3c3a35;
+      --cream: #ece6e0;
+      --orb: #f0eeea;
+      --ink-dark: #141310;
+      --ink-muted: #b0aca5;
+      --ink-sub: #8f8b84;
+      --rec-red: #ef4444;
+      --good-green: #22c55e;
+      --tts-sky: #38bdf8;
+      --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      --font-mono: "JetBrains Mono", ui-monospace, monospace;
+      --taskbar-h: 50px;
+    }
+
+    * { box-sizing: border-box; user-select: none; -webkit-user-select: none; }
+
+    html, body {
+      margin: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      font-family: var(--font-sans);
+      color: #f0eeea;
+      background: var(--bg-studio);
+    }
+
+    /* ============ STAGE BACKDROPS ============ */
+    #stage {
+      position: relative;
+      width: 100vw;
+      height: 100vh;
+      overflow: hidden;
+      background: var(--bg-studio);
+      transition: background 360ms ease;
+    }
+
+    #stage[data-bg="moon"] {
+      background:
+        radial-gradient(circle at 75% 24%, rgba(125, 211, 252, 0.28) 0%, rgba(56, 189, 248, 0.08) 13%, transparent 32%),
+        radial-gradient(ellipse at 34% 46%, rgba(14, 116, 144, 0.24) 0%, transparent 56%),
+        linear-gradient(180deg, #040b18 0%, #081e3b 50%, #030e20 100%);
+    }
+
+    #stage[data-bg="light"] {
+      background:
+        radial-gradient(circle at 22% 24%, rgba(236, 230, 224, 0.65) 0%, transparent 50%),
+        linear-gradient(145deg, #f3f1ec 0%, #dfdcd5 100%);
+    }
+
+    /* ============ COMPACT SANDBOX HUD ============ */
+    .sandbox-hud {
+      position: fixed;
+      top: 10px;
+      left: 12px;
+      right: 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 7px 12px;
+      border-radius: 12px;
+      background: rgba(20, 20, 16, 0.84);
+      backdrop-filter: blur(14px);
+      border: 1px solid rgba(236, 230, 224, 0.12);
+      z-index: 40;
+      flex-wrap: wrap;
+    }
+
+    .hud-left, .hud-right {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      flex-wrap: wrap;
+    }
+
+    .proto-badge {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      font-weight: 600;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      padding: 3px 8px;
+      border-radius: 999px;
+      background: #ece6e0;
+      color: #141310;
+    }
+
+    .state-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 7px;
+      border-radius: 6px;
+      background: rgba(54, 52, 48, 0.72);
+      border: 1px solid rgba(236, 230, 224, 0.1);
+      font-size: 11px;
+      font-family: var(--font-mono);
+      color: #e6e1da;
+    }
+    .state-pill .k { color: #8f8b84; }
+    .state-pill .v { color: #f4f1ec; font-weight: 600; }
+    .state-pill.rec { border-color: rgba(239, 68, 68, 0.55); background: rgba(239, 68, 68, 0.16); }
+    .state-pill.rec .v { color: #f87171; }
+    .state-pill.tts { border-color: rgba(56, 189, 248, 0.55); background: rgba(56, 189, 248, 0.14); }
+    .state-pill.tts .v { color: #7dd3fc; }
+
+    .hud-sep {
+      width: 1px;
+      height: 16px;
+      background: rgba(236, 230, 224, 0.14);
+      margin: 0 3px;
+    }
+
+    .mini-btn {
+      cursor: pointer;
+      border: 1px solid rgba(236, 230, 224, 0.14);
+      background: rgba(38, 36, 32, 0.78);
+      color: #c8c3bb;
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      padding: 3px 8px;
+      border-radius: 6px;
+      transition: background 140ms, border-color 140ms, color 140ms;
+    }
+    .mini-btn:hover {
+      background: rgba(64, 61, 56, 0.96);
+      border-color: rgba(236, 230, 224, 0.42);
+      color: #ffffff;
+    }
+    .mini-btn.active {
+      background: #ece6e0;
+      border-color: #ece6e0;
+      color: #141310;
+      font-weight: 600;
+    }
+
+    /* ============ ANCHOR & DRAGGABLE FLOATING PILL ============ */
+    #wheel-anchor {
+      position: fixed;
+      left: 50%;
+      top: 50%;
+      width: 0;
+      height: 0;
+      z-index: 20;
+    }
+
+    /* Closed state: sleek Silent Voice pill that morphs into the living orb */
+    #sv-pill {
+      position: absolute;
+      left: 0;
+      top: 0;
+      transform: translate(-50%, -50%);
+      width: 68px;
+      height: 20px;
+      border-radius: 999px;
+      border: 1px solid rgba(236, 230, 224, 0.24);
+      background: #1b1a16;
+      box-shadow: 0 8px 26px rgba(0, 0, 0, 0.45);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      padding: 0;
+      cursor: grab;
+      transition:
+        width 260ms cubic-bezier(0.22, 1.18, 0.36, 1),
+        height 260ms cubic-bezier(0.22, 1.18, 0.36, 1),
+        opacity 180ms ease,
+        transform 180ms ease,
+        border-color 180ms ease;
+      z-index: 30;
+    }
+    #sv-pill:hover {
+      border-color: rgba(236, 230, 224, 0.52);
+      transform: translate(-50%, -50%) scale(1.06);
+    }
+    #sv-pill.dragging {
+      cursor: grabbing;
+      transition: none;
+    }
+    #sv-pill.hidden-as-orb {
+      width: 48px;
+      height: 48px;
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    .pill-dot {
+      width: 5px;
+      height: 5px;
+      border-radius: 50%;
+      background: #ece6e0;
+      transition: background 180ms ease, transform 180ms ease;
+    }
+    #sv-pill.recording .pill-dot {
+      background: var(--rec-red);
+      box-shadow: 0 0 8px rgba(239, 68, 68, 0.8);
+    }
+
+    .pill-hint {
+      position: absolute;
+      left: 0;
+      top: 24px;
+      transform: translateX(-50%);
+      white-space: nowrap;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: #8f8b84;
+      background: rgba(20, 20, 16, 0.82);
+      border: 1px solid rgba(236, 230, 224, 0.1);
+      padding: 4px 10px;
+      border-radius: 999px;
+      pointer-events: none;
+      opacity: 1;
+      transition: opacity 220ms ease;
+    }
+    .pill-hint.hidden { opacity: 0; }
+
+    /* ============ RADIAL SVG STAGE ============ */
+    #radial-svg {
+      position: absolute;
+      left: -270px;
+      top: -270px;
+      width: 540px;
+      height: 540px;
+      overflow: visible;
+      pointer-events: none;
+    }
+
+    .wedge-hit {
+      cursor: pointer;
+      pointer-events: auto;
+    }
+
+    .orb-hit {
+      cursor: grab;
+      pointer-events: auto;
+    }
+    .orb-hit.dragging {
+      cursor: grabbing;
+    }
+
+    /* ============ CONFIRMED LABEL BELOW WHEEL (EXACTLY LIKE "Inbox" IN FRAME 246) ============ */
+    #confirm-readout {
+      position: absolute;
+      left: 0;
+      top: 244px;
+      transform: translateX(-50%);
+      font-family: var(--font-sans);
+      font-size: 13.5px;
+      font-weight: 500;
+      letter-spacing: 0.01em;
+      color: #8f8b84;
+      white-space: nowrap;
+      pointer-events: none;
+      opacity: 0;
+      transition: opacity 240ms ease, transform 240ms cubic-bezier(0.16, 1, 0.3, 1);
+    }
+    #confirm-readout.show {
+      opacity: 1;
+      transform: translateX(-50%) translateY(0);
+    }
+    #confirm-readout.above {
+      top: auto;
+      bottom: 244px;
+    }
+    #stage[data-bg="light"] #confirm-readout {
+      color: #4f4c46;
+    }
+
+    /* Sub-menu breadcrumb badge above orb */
+    #sub-banner {
+      position: absolute;
+      left: 0;
+      top: -248px;
+      transform: translateX(-50%);
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 11px;
+      border-radius: 999px;
+      background: rgba(54, 52, 48, 0.88);
+      border: 1px solid rgba(236, 230, 224, 0.16);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: #ece6e0;
+      white-space: nowrap;
+      pointer-events: none;
+      opacity: 0;
+      transition: opacity 200ms ease, transform 200ms ease;
+    }
+    #sub-banner.show {
+      opacity: 1;
+    }
+    #sub-banner.below {
+      top: 248px;
+    }
+
+    /* ============ BOTTOM BAR + MODE SWITCHER ============ */
+    .sim-taskbar {
+      position: fixed;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      height: var(--taskbar-h);
+      background: rgba(17, 17, 12, 0.92);
+      backdrop-filter: blur(16px);
+      border-top: 1px solid rgba(236, 230, 224, 0.1);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 14px;
+      z-index: 50;
+    }
+    #stage[data-bg="light"] .sim-taskbar {
+      background: rgba(240, 238, 234, 0.92);
+      border-top-color: rgba(20, 19, 16, 0.1);
+    }
+    .taskbar-hint {
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      color: #8f8b84;
+      white-space: nowrap;
+    }
+    @media (max-width: 880px) {
+      .taskbar-hint { display: none; }
+      .sim-taskbar { justify-content: center; }
+    }
+
+    .mode-switcher {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      padding: 3px 5px;
+      border-radius: 999px;
+      background: #1b1a16;
+      border: 1px solid rgba(236, 230, 224, 0.16);
+    }
+    .mode-tab {
+      cursor: pointer;
+      border: none;
+      background: transparent;
+      color: #a39f98;
+      font-family: var(--font-sans);
+      font-size: 12px;
+      font-weight: 500;
+      padding: 5px 12px;
+      border-radius: 999px;
+      transition: background 150ms, color 150ms;
+    }
+    .mode-tab:hover { color: #f0eeea; }
+    .mode-tab.active {
+      background: #ece6e0;
+      color: #141310;
+      font-weight: 600;
+    }
+
+    button:focus-visible {
+      outline: 2px solid #ece6e0;
+      outline-offset: 2px;
+    }
+  </style>
+</head>
+<body>
+  <div id="stage" data-bg="studio">
+    <!-- Top Sandbox HUD -->
+    <header class="sandbox-hud" id="sandbox-hud">
+      <div class="hud-left">
+        <span class="proto-badge">Petal Iris · Prototype</span>
+        <div id="live-state" style="display:flex;gap:5px;flex-wrap:wrap;align-items:center;"></div>
+      </div>
+
+      <div class="hud-right">
+        <button class="mini-btn" id="btn-replay" title="Replay clockwise opening bloom (R)">↻ Replay Bloom</button>
+        <button class="mini-btn" id="btn-toggle-pill" title="Collapse/expand to floating pill (Space)">Collapse to Pill</button>
+        <span class="hud-sep"></span>
+        <button class="mini-btn active" data-pos="center">Center</button>
+        <button class="mini-btn" data-pos="bottom-center">Bottom</button>
+        <button class="mini-btn" data-pos="top-center">Top</button>
+        <button class="mini-btn" data-pos="left-edge">Left</button>
+        <button class="mini-btn" data-pos="right-edge">Right</button>
+        <button class="mini-btn" data-pos="bottom-left">BL</button>
+        <button class="mini-btn" data-pos="bottom-right">BR</button>
+        <span class="hud-sep"></span>
+        <button class="mini-btn active" data-setbg="studio">Studio</button>
+        <button class="mini-btn" data-setbg="moon">Moon</button>
+        <button class="mini-btn" data-setbg="light">Light</button>
+      </div>
+    </header>
+
+    <!-- Draggable Anchor + Radial Wheel + Closed Pill -->
+    <div id="wheel-anchor">
+      <svg id="radial-svg" viewBox="-270 -270 540 540" aria-label="Petal Iris radial quick menu"></svg>
+      <div id="sub-banner"></div>
+      <div id="confirm-readout" role="status" aria-live="polite"></div>
+
+      <button id="sv-pill" type="button" aria-label="Silent Voice pill. Click to open quick menu, drag to move.">
+        <span class="pill-dot"></span>
+        <span class="pill-dot"></span>
+      </button>
+      <div id="pill-hint" class="pill-hint hidden">Click pill to bloom · Drag anywhere</div>
+    </div>
+
+    <!-- Bottom Switcher Bar -->
+    <footer class="sim-taskbar">
+      <span class="taskbar-hint">Hover fast for wave · Hold click to feel squash · Drag center orb or pill</span>
+      <nav class="mode-switcher" aria-label="Prototype mode switcher">
+        <button class="mode-tab active" data-mode="sv">Silent Voice Pill</button>
+        <button class="mode-tab" data-mode="ref">Video Reference (1:1)</button>
+      </nav>
+      <span class="taskbar-hint">R replay · Space pill · Esc back/close</span>
+    </footer>
+  </div>
+
+  <script>
+    // =========================================================================
+    // DATA & LIVE IN-MEMORY STATE
+    // =========================================================================
+    const SVG_NS = "http://www.w3.org/2000/svg";
+    const TASKBAR_H = 50;
+
+    // Exact icons (clean 24x24 minimalist stroke/fill icons matching video weight)
+    const ICONS = {
+      share: `<path d="M12 15V4M8 8l4-4 4 4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M5 13v5a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>`,
+      plusCircle: `<circle cx="12" cy="12" r="9" fill="currentColor"/><path d="M12 8v8M8 12h8" stroke="var(--plus-cut, #363430)" stroke-width="2.2" stroke-linecap="round"/>`,
+      edit: `<path d="M16.5 4.5a2.1 2.1 0 0 1 3 3L8.5 18.5 4 20l1.5-4.5L16.5 4.5z" fill="currentColor"/>`,
+      trash: `<path d="M4 7h16M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/><path d="M10 11v6M14 11v6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>`,
+      mic: `<rect x="9" y="3" width="6" height="11" rx="3" fill="currentColor"/><path d="M5 10a7 7 0 0 0 14 0M12 17v4M8.5 21h7" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/>`,
+      tts: `<polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" fill="currentColor"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.8 5.5a9 9 0 0 1 0 13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/>`,
+      grammar: `<path d="M5 19h14" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/><path d="M7.5 15l3.8-9.5L15 15M8.7 12.2h5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>`,
+      dashboard: `<rect x="3.5" y="3.5" width="7" height="7" rx="1.6" fill="currentColor"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.6" fill="currentColor"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.6" fill="currentColor"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.6" fill="currentColor"/>`,
+      check: `<path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>`,
+      stop: `<rect x="6" y="6" width="12" height="12" rx="2.5" fill="currentColor"/>`,
+      wave: `<path d="M4 12h2l2-5 3 10 3-8 2 3h4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>`,
+      back: `<path d="M15 6l-6 6 6 6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>`,
+    };
+
+    const SUB_OPTIONS = {
+      model: {
+        title: "Speech Model",
+        items: [
+          { id: "parakeet-v2", topText: "PK2", label: "Parakeet v2", meta: "Local · EN" },
+          { id: "large-v3-turbo", topText: "V3", label: "Turbo v3", meta: "Local · Multi" },
+          { id: "groq-cloud", topText: "GQ", label: "Groq Cloud", meta: "Fast · 100+" },
+          { id: "bangla-small", topText: "BN", label: "Bangla", meta: "Local · বাংলা" },
+        ],
+      },
+      mode: {
+        title: "Writing Style",
+        items: [
+          { id: "raw", topText: "Aa", label: "Raw Speech", meta: "Exact words" },
+          { id: "clean", topText: "✦", label: "Clean", meta: "Fix grammar" },
+          { id: "email", topText: "@", label: "Email", meta: "Polite tone" },
+          { id: "code", topText: "</>", label: "Dev Code", meta: "Tech terms" },
+        ],
+      },
+      lang: {
+        title: "Language",
+        items: [
+          { id: "auto", topText: "∗", label: "Auto", meta: "Any lang" },
+          { id: "en", topText: "EN", label: "English", meta: "English" },
+          { id: "bn", topText: "বা", label: "Bengali", meta: "বাংলা" },
+          { id: "hi", topText: "हि", label: "Hindi", meta: "हिन्दी" },
+        ],
+      },
+      meeting: {
+        title: "Meeting Notetaker",
+        items: [
+          { id: "live", icon: "mic", label: "Live Notes", meta: "Mic + System" },
+          { id: "record-only", icon: "wave", label: "Record Only", meta: "Save WAV" },
+          { id: "stop", icon: "stop", label: "Stop & Save", meta: "End session" },
+        ],
+      },
+    };
+
+    const state = {
+      mode: "sv", // "sv" | "ref"
+      open: true,
+      subGroup: null, // null | "model" | "mode" | "lang" | "meeting"
+      x: window.innerWidth * 0.5,
+      y: (window.innerHeight - TASKBAR_H) * 0.5,
+      posKey: "center",
+
+      // Silent Voice live state
+      model: "parakeet-v2",
+      style: "raw",
+      lang: "auto",
+      meeting: "stop",
+      tts: false,
+      grammar: true,
+      historyCount: 12,
+      lastConfirmed: "",
+    };
+
+    function getSubOpt(group, id) {
+      return SUB_OPTIONS[group].items.find((o) => o.id === id) || SUB_OPTIONS[group].items[0];
+    }
+
+    function getCurrentItems() {
+      if (state.mode === "ref") {
+        // Exact 1:1 clockwise order starting from 12 o'clock in the uploaded video
+        return [
+          { id: "inbox", topText: "12", label: "Inbox", confirm: "Inbox" },
+          { id: "drafts", topText: "3", label: "Drafts", confirm: "Drafts" },
+          { id: "share", icon: "share", label: "Share ›", confirm: "Share" },
+          { id: "comments", topText: "5", label: "Comments", confirm: "Comments" },
+          { id: "new", icon: "plusCircle", label: "New ›", confirm: "New" },
+          { id: "edit", icon: "edit", label: "Edit", confirm: "Edit" },
+          { id: "archive", topText: "48", label: "Archive", confirm: "Archive" },
+          { id: "delete", icon: "trash", label: "Delete", confirm: "Delete" },
+        ];
+      }
+
+      if (state.subGroup) {
+        const grp = SUB_OPTIONS[state.subGroup];
+        const currentVal = state.subGroup === "mode" ? state.style : state[state.subGroup];
+        const list = grp.items.map((opt) => ({
+          id: opt.id,
+          topText: opt.topText,
+          icon: opt.icon,
+          label: opt.label,
+          picked: currentVal === opt.id,
+          isSubOption: true,
+          subGroup: state.subGroup,
+        }));
+        // Add a clean Back wedge at the end so keyboard/mouse users can also back out via a petal
+        list.push({ id: "__back__", icon: "back", label: "Back", isBack: true });
+        return list;
+      }
+
+      // Main 8 Silent Voice petals (clockwise from 12 o'clock)
+      const mOpt = getSubOpt("model", state.model);
+      const sOpt = getSubOpt("mode", state.style);
+      const lOpt = getSubOpt("lang", state.lang);
+      const isRec = state.meeting !== "stop";
+
+      return [
+        { id: "model", topText: mOpt.topText, label: "Model ›", opensSub: "model" },
+        { id: "mode", topText: sOpt.topText, label: "Style ›", opensSub: "mode" },
+        { id: "lang", topText: lOpt.topText, label: "Lang ›", opensSub: "lang" },
+        { id: "meeting", icon: "mic", label: isRec ? "REC ●" : "Meeting ›", opensSub: "meeting", dotColor: isRec ? "#ef4444" : null },
+        { id: "tts", icon: "tts", label: state.tts ? "Stop TTS" : "Read Aloud", dotColor: state.tts ? "#38bdf8" : null },
+        { id: "grammar", icon: "grammar", label: state.grammar ? "Grammar" : "Off", dotColor: state.grammar ? "#22c55e" : null },
+        { id: "history", topText: String(state.historyCount), label: "History" },
+        { id: "dashboard", icon: "dashboard", label: "Dashboard" },
+      ];
+    }
+
+    // =========================================================================
+    // PLACEMENT & GEOMETRY SOLVER (FULL 360° CENTER + EDGE / CORNER ADAPTATION)
+    // =========================================================================
+    function topSafeY() {
+      const hud = document.getElementById("sandbox-hud");
+      return hud ? hud.offsetHeight + 16 : 64;
+    }
+
+    function analyzePlacement() {
+      const W = window.innerWidth;
+      const topSafe = topSafeY();
+      const botSafe = window.innerHeight - TASKBAR_H;
+      const usableH = botSafe - topSafe;
+      const x = state.x;
+      const y = state.y;
+
+      const edgeT = Math.min(210, Math.min(W, usableH) * 0.32);
+      const nearL = x < edgeT;
+      const nearR = (W - x) < edgeT;
+      const nearT = (y - topSafe) < edgeT;
+      const nearB = (botSafe - y) < edgeT;
+
+      // Default full 360° circle starting so item 0 is centered at 12 o'clock (-90°)
+      let zone = "Center (360°)";
+      let fullCircle = true;
+      let startDeg = -90;
+      let spanDeg = 360;
+
+      if (nearB && nearL)      { zone = "Bottom-Left";  fullCircle = false; startDeg = -92; spanDeg = 94; }
+      else if (nearB && nearR) { zone = "Bottom-Right"; fullCircle = false; startDeg = 178; spanDeg = 94; }
+      else if (nearT && nearL) { zone = "Top-Left";     fullCircle = false; startDeg = -2;  spanDeg = 94; }
+      else if (nearT && nearR) { zone = "Top-Right";    fullCircle = false; startDeg = 88;  spanDeg = 94; }
+      else if (nearB)          { zone = "Bottom Edge";  fullCircle = false; startDeg = -176; spanDeg = 172; }
+      else if (nearT)          { zone = "Top Edge";     fullCircle = false; startDeg = 4;    spanDeg = 172; }
+      else if (nearL)          { zone = "Left Edge";    fullCircle = false; startDeg = -86;  spanDeg = 172; }
+      else if (nearR)          { zone = "Right Edge";   fullCircle = false; startDeg = 94;   spanDeg = 172; }
+
+      const minDim = Math.min(W, usableH);
+      const scale = Math.max(0.72, Math.min(1.0, minDim / 520));
+
+      return { W, topSafe, botSafe, usableH, nearL, nearR, nearT, nearB, zone, fullCircle, startDeg, spanDeg, scale };
+    }
+
+    function polar(r, deg) {
+      const rad = (deg * Math.PI) / 180;
+      return { x: r * Math.cos(rad), y: r * Math.sin(rad) };
+    }
+
+    // Smooth rounded annular wedge path matching the video's plump flower-petal corners
+    function roundedWedgePath(rIn, rOut, a0, a1, crIn = 10, crOut = 17) {
+      const span = a1 - a0;
+      if (span <= 1.2 || rOut - rIn <= 2) return "";
+      const thick = rOut - rIn;
+      const cOut = Math.min(crOut, thick * 0.44);
+      const cIn = Math.min(crIn, thick * 0.44);
+      const dOut = Math.min(span * 0.42, (cOut / Math.max(1, rOut)) * (180 / Math.PI));
+      const dIn = Math.min(span * 0.42, (cIn / Math.max(1, rIn)) * (180 / Math.PI));
+      const large = span > 180 ? 1 : 0;
+
+      const pOSc = polar(rOut, a0);
+      const pOS  = polar(rOut, a0 + dOut);
+      const pOE  = polar(rOut, a1 - dOut);
+      const pOEc = polar(rOut, a1);
+      const pRO  = polar(rOut - cOut, a1);
+      const pRI  = polar(rIn + cIn, a1);
+      const pIEc = polar(rIn, a1);
+      const pIE  = polar(rIn, a1 - dIn);
+      const pIS  = polar(rIn, a0 + dIn);
+      const pISc = polar(rIn, a0);
+      const pLI  = polar(rIn + cIn, a0);
+      const pLO  = polar(rOut - cOut, a0);
+
+      return [
+        `M ${pOS.x.toFixed(2)} ${pOS.y.toFixed(2)}`,
+        `A ${rOut.toFixed(2)} ${rOut.toFixed(2)} 0 ${large} 1 ${pOE.x.toFixed(2)} ${pOE.y.toFixed(2)}`,
+        `Q ${pOEc.x.toFixed(2)} ${pOEc.y.toFixed(2)} ${pRO.x.toFixed(2)} ${pRO.y.toFixed(2)}`,
+        `L ${pRI.x.toFixed(2)} ${pRI.y.toFixed(2)}`,
+        `Q ${pIEc.x.toFixed(2)} ${pIEc.y.toFixed(2)} ${pIE.x.toFixed(2)} ${pIE.y.toFixed(2)}`,
+        `A ${rIn.toFixed(2)} ${rIn.toFixed(2)} 0 ${large} 0 ${pIS.x.toFixed(2)} ${pIS.y.toFixed(2)}`,
+        `Q ${pISc.x.toFixed(2)} ${pISc.y.toFixed(2)} ${pLI.x.toFixed(2)} ${pLI.y.toFixed(2)}`,
+        `L ${pLO.x.toFixed(2)} ${pLO.y.toFixed(2)}`,
+        `Q ${pOSc.x.toFixed(2)} ${pOSc.y.toFixed(2)} ${pOS.x.toFixed(2)} ${pOS.y.toFixed(2)}`,
+        "Z",
+      ].join(" ");
+    }
+
+    // =========================================================================
+    // PHYSICS ENGINE STATE (PER-PETAL SPRINGS + LIVING 3D SPHERE EYES)
+    // =========================================================================
+    const svgEl = document.getElementById("radial-svg");
+    const anchorEl = document.getElementById("wheel-anchor");
+    const pillEl = document.getElementById("sv-pill");
+    const pillHintEl = document.getElementById("pill-hint");
+    const confirmEl = document.getElementById("confirm-readout");
+    const subBannerEl = document.getElementById("sub-banner");
+    const liveStateEl = document.getElementById("live-state");
+    const stageEl = document.getElementById("stage");
+    const btnTogglePill = document.getElementById("btn-toggle-pill");
+
+    let petals = [];
+    let hoveredIdx = -1;
+    let pressedIdx = -1;
+    let wheelClosing = false;
+    let openStartTime = 0;
+
+    // 3D Sphere Eye State (exact match to zoom_orb.png!)
+    const orb = {
+      scale: 1,
+      scaleV: 0,
+      targetScale: 1,
+      // Gaze vector in 2D plane (-1..1, -1..1) mapped onto 3D unit sphere
+      gx: 0, gy: 0,
+      gxV: 0, gyV: 0,
+      targetGx: 0, targetGy: 0,
+      lastGazeAngle: null,
+      // Blink state (0 = closed slit "— —", 1 = open round eyes)
+      blinkStart: -1000,
+      blinkDur: 145,
+      nextIdleBlink: performance.now() + 3600,
+      elGroup: null,
+      elCircle: null,
+      elEyeL: null,
+      elEyeR: null,
+    };
+
+    function triggerBlink(dur = 145) {
+      const now = performance.now();
+      // Avoid restarting mid-blink if already mostly shut
+      if (now - orb.blinkStart < orb.blinkDur * 0.65) return;
+      orb.blinkStart = now;
+      orb.blinkDur = dur;
+      orb.nextIdleBlink = now + 3600 + Math.random() * 2800;
+    }
+
+    function getBlinkOpenness(now) {
+      const t = (now - orb.blinkStart) / orb.blinkDur;
+      if (t < 0 || t >= 1) return 1;
+      // Fast snap shut (0..0.42), smooth open (0.42..1.0)
+      if (t < 0.42) {
+        const k = t / 0.42;
+        return 1 - 0.93 * (k * k);
+      } else {
+        const k = (t - 0.42) / 0.58;
+        return 0.07 + 0.93 * (1 - Math.pow(1 - k, 2.2));
+      }
+    }
+
+    // Project two eyes sitting on the front of a 3D sphere rotated toward (gx, gy)
+    function updateOrbEyes(now, rOrb) {
+      if (!orb.elEyeL || !orb.elEyeR) return;
+
+      // Idle blink schedule
+      if (state.open && now >= orb.nextIdleBlink && hoveredIdx === -1) {
+        triggerBlink(150);
+      }
+
+      // Smooth spring for gaze vector
+      const stiffness = 0.22;
+      const damp = 0.68;
+      orb.gxV = (orb.gxV + (orb.targetGx - orb.gx) * stiffness) * damp;
+      orb.gyV = (orb.gyV + (orb.targetGy - orb.gy) * stiffness) * damp;
+      orb.gx += orb.gxV;
+      orb.gy += orb.gyV;
+
+      // Orb scale spring (for click pop + open/close morph)
+      orb.scaleV = (orb.scaleV + (orb.targetScale - orb.scale) * 0.24) * 0.7;
+      orb.scale += orb.scaleV;
+      orb.elGroup.setAttribute("transform", `scale(${Math.max(0.01, orb.scale).toFixed(3)})`);
+
+      const mag = Math.min(1, Math.hypot(orb.gx, orb.gy));
+      const maxTurn = 1.08; // ~62 deg max sphere turn so eyes nest right near the rim (matches f052 & f090!)
+      const turnAngle = mag * maxTurn;
+      const dirX = mag > 0.001 ? orb.gx / mag : 0;
+      const dirY = mag > 0.001 ? orb.gy / mag : 0;
+
+      // Build orthonormal basis for sphere rotation toward (dirX, dirY)
+      // Eye rest positions on unit sphere: slightly separated horizontally (±eyeSep)
+      const eyeSep = 0.255;
+      const baseEyes = [
+        { x: -Math.sin(eyeSep), y: 0, z: Math.cos(eyeSep) },
+        { x:  Math.sin(eyeSep), y: 0, z: Math.cos(eyeSep) },
+      ];
+
+      // Rotate a 3D point on the unit sphere around axis (-dirY, dirX, 0) by turnAngle
+      // (Wait: rotating (0,0,1) toward (dirX, dirY) uses axis (-dirY, dirX, 0)!)
+      const ax = -dirY, ay = dirX;
+      const c = Math.cos(turnAngle);
+      const s = Math.sin(turnAngle);
+
+      // Keep the pair of eyes oriented tangentially along the rim just like the video
+      // (looking UP -> horizontal pair at top rim; looking RIGHT -> vertical/foreshortened pair at right rim)
+      const blinkOpen = getBlinkOpenness(now);
+      const baseEyeR = rOrb * 0.178;
+
+      const els = [orb.elEyeL, orb.elEyeR];
+      baseEyes.forEach((p, idx) => {
+        // Rodrigues rotation around (ax, ay, 0)
+        const dot = p.x * ax + p.y * ay;
+        const cx = ay * p.z;
+        const cy = -ax * p.z;
+        const cz = ax * p.y - ay * p.x;
+
+        const rx = p.x * c + cx * s + ax * dot * (1 - c);
+        const ry = p.y * c + cy * s + ay * dot * (1 - c);
+        const rz = p.z * c + cz * s;
+
+        const px = rx * (rOrb * 0.92);
+        const py = ry * (rOrb * 0.92);
+
+        // True 3D foreshortening along the radial look direction as z decreases near rim!
+        const facing = Math.max(0.28, rz);
+        const radialSquish = 0.52 + 0.48 * facing;
+        const tangentAngle = Math.atan2(ry, rx) * (180 / Math.PI);
+
+        const el = els[idx];
+        if (blinkOpen < 0.85) {
+          // Horizontal-ish slit blink (f048, f049, f174, f246)
+          const slitW = baseEyeR * 1.18 * (0.6 + 0.4 * facing);
+          const slitH = Math.max(0.65, baseEyeR * blinkOpen * radialSquish);
+          // When looking right/left, tilt slit subtly with sphere angle
+          const tilt = (mag > 0.25 && Math.abs(dirY) < 0.7) ? Math.atan2(dirY, dirX) * (180 / Math.PI) * 0.18 : 0;
+          el.setAttribute("rx", slitW.toFixed(2));
+          el.setAttribute("ry", slitH.toFixed(2));
+          el.setAttribute("transform", `translate(${px.toFixed(2)}, ${py.toFixed(2)}) rotate(${tilt.toFixed(1)})`);
+        } else {
+          // Foreshortened 3D eye ellipse on sphere surface!
+          const rxEll = baseEyeR * radialSquish;
+          const ryEll = baseEyeR * (0.78 + 0.22 * facing);
+          el.setAttribute("rx", rxEll.toFixed(2));
+          el.setAttribute("ry", ryEll.toFixed(2));
+          el.setAttribute("transform", `translate(${px.toFixed(2)}, ${py.toFixed(2)}) rotate(${tangentAngle.toFixed(1)})`);
+        }
+      });
+    }
+
+    // =========================================================================
+    // BUILD SVG WHEEL (WITH DUAL-LAYER CLIP-PATH TEXT INVERSION)
+    // =========================================================================
+    function createSvgEl(tag, attrs = {}) {
+      const el = document.createElementNS(SVG_NS, tag);
+      for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+      return el;
+    }
+
+    function buildContentMarkup(item, cx, cy, isInverted, isCompact) {
+      const color = isInverted ? "#141310" : "#b0aca5";
+      const labelColor = isInverted ? "#141310" : "#a39f98";
+      const cutColor = isInverted ? "#ece6e0" : "#363430";
+      const g = createSvgEl("g", {
+        style: `color:${color};--plus-cut:${cutColor};pointer-events:none;`,
+      });
+
+      const hasTopText = Boolean(item.topText);
+      const hasIcon = Boolean(item.icon);
+      const topFontSize = isCompact ? 18 : (item.topText && item.topText.length >= 3 ? 20 : 26);
+      const labelFontSize = isCompact ? 10.5 : 12;
+
+      if (hasTopText) {
+        const t = createSvgEl("text", {
+          x: cx.toFixed(2),
+          y: (cy - (isCompact ? 2 : 3)).toFixed(2),
+          "text-anchor": "middle",
+          "dominant-baseline": "auto",
+          fill: color,
+          "font-size": String(topFontSize),
+          "font-weight": "600",
+          "letter-spacing": "-0.02em",
+        });
+        t.textContent = item.topText;
+        g.appendChild(t);
+      } else if (hasIcon) {
+        const sc = isCompact ? 0.8 : 0.92;
+        const ig = createSvgEl("g", {
+          transform: `translate(${(cx - 12 * sc).toFixed(2)}, ${(cy - 22 * sc).toFixed(2)}) scale(${sc})`,
+        });
+        ig.innerHTML = ICONS[item.icon] || "";
+        g.appendChild(ig);
+      }
+
+      const lbl = createSvgEl("text", {
+        x: cx.toFixed(2),
+        y: (cy + (isCompact ? 12 : 14)).toFixed(2),
+        "text-anchor": "middle",
+        fill: labelColor,
+        "font-size": String(labelFontSize),
+        "font-weight": isInverted ? "600" : "500",
+      });
+      lbl.textContent = item.label;
+      g.appendChild(lbl);
+
+      // Tiny active status dot or picked checkmark dot (super subtle, keeps editorial aesthetic)
+      if (item.dotColor) {
+        const dot = createSvgEl("circle", {
+          cx: cx.toFixed(2),
+          cy: (cy + (isCompact ? 22 : 25)).toFixed(2),
+          r: "2.8",
+          fill: item.dotColor,
+        });
+        g.appendChild(dot);
+      } else if (item.picked) {
+        const dot = createSvgEl("circle", {
+          cx: cx.toFixed(2),
+          cy: (cy + (isCompact ? 22 : 25)).toFixed(2),
+          r: "3",
+          fill: isInverted ? "#141310" : "#ece6e0",
+        });
+        g.appendChild(dot);
+      }
+
+      return g;
+    }
+
+    let clipSeq = 0;
+
+    function rebuildWheel(animateBloom = true) {
+      svgEl.innerHTML = "";
+      petals = [];
+      hoveredIdx = -1;
+      pressedIdx = -1;
+      wheelClosing = false;
+      openStartTime = performance.now();
+
+      const place = analyzePlacement();
+      const items = getCurrentItems();
+      const s = place.scale;
+
+      // Exact proportions from frames 25 & 55 (rOrb=28, rIn=66, rMid=142, rOut=260)
+      const rOrb = 24 * s;
+      const rIn = 54 * s;
+      const rCreamRest = 115 * s;
+      const rOut = 212 * s;
+      const isCompact = !place.fullCircle && place.spanDeg <= 105;
+
+      // Update confirm & banner placement so they never go off-screen near top/bottom
+      confirmEl.classList.toggle("above", place.nearB);
+      subBannerEl.classList.toggle("below", place.nearT);
+
+      if (state.open && state.subGroup && state.mode === "sv") {
+        subBannerEl.textContent = `${SUB_OPTIONS[state.subGroup].title} · Click orb or Esc to return`;
+        subBannerEl.classList.add("show");
+      } else {
+        subBannerEl.classList.remove("show");
+      }
+
+      const defs = createSvgEl("defs");
+      svgEl.appendChild(defs);
+
+      const petalsLayer = createSvgEl("g", { id: "petals-layer" });
+      svgEl.appendChild(petalsLayer);
+
+      const count = items.length;
+      const stepDeg = place.spanDeg / count;
+      // When fullCircle, center item 0 at -90 deg (12 o'clock) exactly like the video!
+      const baseStart = place.fullCircle ? (-90 - stepDeg / 2) : place.startDeg;
+      const gapDeg = place.fullCircle ? 2.4 : (isCompact ? 1.8 : 2.2);
+
+      // Stagger timing matching frames f001..f015 (~38ms per wedge clockwise)
+      const staggerMs = count <= 5 ? 46 : 38;
+
+      items.forEach((item, idx) => {
+        const a0 = baseStart + idx * stepDeg + gapDeg / 2;
+        const a1 = baseStart + (idx + 1) * stepDeg - gapDeg / 2;
+        const midDeg = (a0 + a1) / 2;
+
+        const clipId = `cream-clip-${++clipSeq}`;
+        const clipPath = createSvgEl("clipPath", { id: clipId });
+        const clipShape = createSvgEl("path");
+        clipPath.appendChild(clipShape);
+        defs.appendChild(clipPath);
+
+        const gRoot = createSvgEl("g", { class: "wedge-hit" });
+
+        // 1. Dark charcoal outer wedge
+        const darkPath = createSvgEl("path", { fill: "#363430" });
+        gRoot.appendChild(darkPath);
+
+        // 2. Content in resting muted-gray color (sits on top of dark wedge)
+        const contentRadius = rCreamRest + (rOut - rCreamRest) * 0.54;
+        const cPt = polar(contentRadius, midDeg);
+        const contentDarkWrap = createSvgEl("g");
+        contentDarkWrap.appendChild(buildContentMarkup(item, cPt.x, cPt.y, false, isCompact));
+        gRoot.appendChild(contentDarkWrap);
+
+        // 3. Animated warm-cream inner petal / wave fill
+        const creamPath = createSvgEl("path", { fill: "#ece6e0" });
+        gRoot.appendChild(creamPath);
+
+        // 4. Inverted dark-ink content clipped STRICTLY to the animated cream polygon!
+        //    This produces the exact frame 48-49 wave-reveal color flip!
+        const contentCreamClip = createSvgEl("g", { "clip-path": `url(#${clipId})` });
+        const contentCreamWrap = createSvgEl("g");
+        contentCreamWrap.appendChild(buildContentMarkup(item, cPt.x, cPt.y, true, isCompact));
+        contentCreamClip.appendChild(contentCreamWrap);
+        gRoot.appendChild(contentCreamClip);
+
+        // Pointer interactions
+        gRoot.addEventListener("pointerenter", () => {
+          if (!state.open || wheelClosing) return;
+          const prevHovered = hoveredIdx;
+          hoveredIdx = idx;
+          setGazeToAngle(midDeg, prevHovered === -1);
+        });
+
+        gRoot.addEventListener("pointerleave", () => {
+          if (pressedIdx === idx) pressedIdx = -1;
+          if (hoveredIdx === idx) {
+            hoveredIdx = -1;
+            // Gaze drifts gently back to center if nothing else hovered
+            setTimeout(() => {
+              if (hoveredIdx === -1) {
+                orb.targetGx = 0;
+                orb.targetGy = 0;
+                orb.lastGazeAngle = null;
+              }
+            }, 90);
+          }
+        });
+
+        gRoot.addEventListener("pointerdown", (e) => {
+          if (e.button !== 0 || !state.open || wheelClosing) return;
+          e.stopPropagation();
+          pressedIdx = idx;
+        });
+
+        gRoot.addEventListener("pointerup", (e) => {
+          if (e.button !== 0 || !state.open || wheelClosing) return;
+          e.stopPropagation();
+          const wasPressed = pressedIdx === idx;
+          pressedIdx = -1;
+          if (wasPressed) handlePetalSelect(item, idx);
+        });
+
+        petalsLayer.appendChild(gRoot);
+
+        petals.push({
+          idx, item, a0, a1, midDeg,
+          rIn, rCreamRest, rOut, cPt,
+          gRoot, darkPath, creamPath, clipShape,
+          contentDarkWrap, contentCreamWrap,
+          // Spring states
+          openDelay: animateBloom ? idx * staggerMs : 0,
+          openP: animateBloom ? 0 : 1,
+          openV: 0,
+          targetOpen: 1,
+          creamP: 0,
+          creamV: 0,
+          pressP: 0,
+          pressV: 0,
+        });
+      });
+
+      // Build the living 3D center orb ON TOP
+      const orbGroup = createSvgEl("g", { class: "orb-hit" });
+      // Subtle matte shadow ring around orb so it pops even on Light desktop mode
+      const orbCollar = createSvgEl("circle", {
+        cx: "0", cy: "0", r: (rOrb + 1.5).toFixed(1),
+        fill: "rgba(17,17,12,0.35)",
+      });
+      const orbCircle = createSvgEl("circle", {
+        cx: "0", cy: "0", r: rOrb.toFixed(1),
+        fill: "#f0eeea",
+      });
+      const eyeL = createSvgEl("ellipse", { fill: "#141310" });
+      const eyeR = createSvgEl("ellipse", { fill: "#141310" });
+
+      orbGroup.appendChild(orbCollar);
+      orbGroup.appendChild(orbCircle);
+      orbGroup.appendChild(eyeL);
+      orbGroup.appendChild(eyeR);
+      svgEl.appendChild(orbGroup);
+
+      orb.elGroup = orbGroup;
+      orb.elCircle = orbCircle;
+      orb.elEyeL = eyeL;
+      orb.elEyeR = eyeR;
+      orb.rOrb = rOrb;
+      orb.targetGx = 0;
+      orb.targetGy = 0;
+      orb.lastGazeAngle = null;
+      if (animateBloom) {
+        orb.scale = 0.86;
+        orb.scaleV = 0;
+        orb.targetScale = 1;
+      }
+
+      attachDragAndClick(orbGroup, true);
+    }
+
+    function setGazeToAngle(deg, fromIdle) {
+      const rad = (deg * Math.PI) / 180;
+      orb.targetGx = Math.cos(rad);
+      orb.targetGy = Math.sin(rad);
+
+      // Blink on first gaze lock from center (f048-49!) or on big saccade jumps (f174!)
+      if (fromIdle || orb.lastGazeAngle === null) {
+        triggerBlink(145);
+      } else {
+        let diff = Math.abs(deg - orb.lastGazeAngle) % 360;
+        if (diff > 180) diff = 360 - diff;
+        if (diff >= 85) triggerBlink(135);
+      }
+      orb.lastGazeAngle = deg;
+    }
+
+    // =========================================================================
+    // CLICK ACTIONS & CONFIRMATION FEEDBACK
+    // =========================================================================
+    let confirmTimer = null;
+    function showConfirm(text) {
+      state.lastConfirmed = text;
+      confirmEl.textContent = text;
+      confirmEl.classList.add("show");
+      clearTimeout(confirmTimer);
+      confirmTimer = setTimeout(() => {
+        if (state.mode === "sv") confirmEl.classList.remove("show");
+      }, 2800);
+    }
+
+    function handlePetalSelect(item, idx) {
+      // Confirmation blink (exact match to frame 246!) + gentle orb bounce
+      triggerBlink(130);
+      orb.scaleV += 0.09;
+
+      if (state.mode === "ref") {
+        showConfirm(item.confirm);
+        renderHud();
+        return;
+      }
+
+      if (item.isBack) {
+        state.subGroup = null;
+        renderHud();
+        rebuildWheel(true);
+        return;
+      }
+
+      if (item.isSubOption) {
+        if (item.subGroup === "mode") state.style = item.id;
+        else state[item.subGroup] = item.id;
+        const label = `${SUB_OPTIONS[item.subGroup].title}: ${item.label}`;
+        showConfirm(label);
+        state.subGroup = null;
+        renderHud();
+        updatePillUI();
+        // Brief pause to enjoy the squash rebound, then bloom back to main wheel
+        setTimeout(() => {
+          if (state.open) rebuildWheel(true);
+        }, 160);
+        return;
+      }
+
+      if (item.opensSub) {
+        state.subGroup = item.opensSub;
+        renderHud();
+        setTimeout(() => {
+          if (state.open) rebuildWheel(true);
+        }, 130);
+        return;
+      }
+
+      if (item.id === "tts") {
+        state.tts = !state.tts;
+        showConfirm(state.tts ? "Read Aloud · Speaking" : "Read Aloud · Stopped");
+        renderHud();
+        rebuildWheel(false);
+      } else if (item.id === "grammar") {
+        state.grammar = !state.grammar;
+        showConfirm(state.grammar ? "Inline Grammar · On" : "Inline Grammar · Off");
+        renderHud();
+        rebuildWheel(false);
+      } else if (item.id === "history") {
+        state.historyCount += 1;
+        showConfirm(`History · ${state.historyCount} clips`);
+        renderHud();
+        rebuildWheel(false);
+      } else if (item.id === "dashboard") {
+        showConfirm("Opened Silent Voice Dashboard");
+        renderHud();
+      }
+    }
+
+    // =========================================================================
+    // 60FPS ANIMATION LOOP
+    // =========================================================================
+    function tick(now) {
+      if (state.open || wheelClosing) {
+        let anyOpenLeft = false;
+
+        petals.forEach((p) => {
+          // 1. Opening / closing spring with clockwise stagger
+          const elapsed = now - openStartTime;
+          if (!wheelClosing) {
+            if (elapsed >= p.openDelay) {
+              p.openV = (p.openV + (1 - p.openP) * 0.24) * 0.72;
+              p.openP += p.openV;
+            }
+          } else {
+            p.openV = (p.openV + (0 - p.openP) * 0.30) * 0.72;
+            p.openP += p.openV;
+          }
+
+          if (p.openP > 0.02) anyOpenLeft = true;
+          const op = Math.max(0, p.openP);
+
+          // 2. Per-petal liquid cream wave spring (independent per wedge -> fast sweep trail!)
+          const isHov = hoveredIdx === p.idx && !wheelClosing;
+          const targetCream = isHov ? 1 : 0;
+          const creamK = isHov ? 0.26 : 0.21;
+          const creamD = isHov ? 0.72 : 0.74;
+          p.creamV = (p.creamV + (targetCream - p.creamP) * creamK) * creamD;
+          p.creamP += p.creamV;
+          const cp = Math.max(0, p.creamP);
+
+          // 3. Tactile squash-and-stretch click spring (matches frames 241-248!)
+          const isPrs = pressedIdx === p.idx && !wheelClosing;
+          const targetPress = isPrs ? 1 : 0;
+          p.pressV = (p.pressV + (targetPress - p.pressP) * 0.34) * 0.66;
+          p.pressP += p.pressV;
+          const pr = p.pressP; // can briefly go slightly negative on elastic release overshoot!
+
+          if (op <= 0.015) {
+            p.gRoot.setAttribute("opacity", "0");
+            return;
+          }
+
+          p.gRoot.setAttribute("opacity", Math.min(1, op * 1.4).toFixed(3));
+
+          // Apply squash-and-stretch: press compresses rOut inward (-11px) and flares angular width wider (+3.6° total)
+          const angFlare = pr * 1.9;
+          const a0 = p.a0 - angFlare;
+          const a1 = p.a1 + angFlare;
+
+          // Subtle outward hover lift (+3px rIn, +3.5px rOut) matching f055 vs f025
+          const hoverLiftIn = cp * 3.0;
+          const hoverLiftOut = cp * 3.5;
+
+          const curRIn = (p.rIn + hoverLiftIn + pr * 3.5) * op;
+          const curROut = (p.rOut + hoverLiftOut - pr * 11.0) * op;
+
+          // Cream wave outer radius surges from rCreamRest (115) -> curROut (215)!
+          const baseCreamOut = (p.rCreamRest + (p.rOut + hoverLiftOut - pr * 11.0 - p.rCreamRest) * cp) * op;
+          const curCreamOut = Math.max(curRIn + 2, Math.min(curROut, baseCreamOut));
+
+          const crIn = 10 * op;
+          const crOut = 17 * op;
+          const crCreamOut = (11 + 6 * cp) * op;
+
+          p.darkPath.setAttribute("d", roundedWedgePath(curRIn, curROut, a0, a1, crIn, crOut));
+          const creamDPath = roundedWedgePath(curRIn, curCreamOut, a0, a1, crIn, crCreamOut);
+          p.creamPath.setAttribute("d", creamDPath);
+          p.clipShape.setAttribute("d", creamDPath);
+
+          // Scale & shift content subtly with bloom + press squash
+          const contentScale = op * (1 - pr * 0.055);
+          const radialShift = (hoverLiftOut * 0.45 - pr * 5.5) * op;
+          const rad = (p.midDeg * Math.PI) / 180;
+          const sx = Math.cos(rad) * radialShift;
+          const sy = Math.sin(rad) * radialShift;
+          const tf = `translate(${(p.cPt.x + sx).toFixed(2)}, ${(p.cPt.y + sy).toFixed(2)}) scale(${contentScale.toFixed(3)}) translate(${(-p.cPt.x).toFixed(2)}, ${(-p.cPt.y).toFixed(2)})`;
+          p.contentDarkWrap.setAttribute("transform", tf);
+          p.contentCreamWrap.setAttribute("transform", tf);
+        });
+
+        updateOrbEyes(now, orb.rOrb || 24);
+
+        if (wheelClosing && !anyOpenLeft) {
+          wheelClosing = false;
+          svgEl.innerHTML = "";
+          petals = [];
+        }
+      }
+
+      requestAnimationFrame(tick);
+    }
+
+    // =========================================================================
+    // OPEN / CLOSE / DRAG ANYWHERE
+    // =========================================================================
+    function clampAnchor() {
+      const padX = 48;
+      const minY = topSafeY() + 24;
+      const maxY = window.innerHeight - TASKBAR_H - 24;
+      state.x = Math.max(padX, Math.min(window.innerWidth - padX, state.x));
+      state.y = Math.max(minY, Math.min(maxY, state.y));
+      anchorEl.style.left = `${state.x}px`;
+      anchorEl.style.top = `${state.y}px`;
+    }
+
+    function updatePillUI() {
+      pillEl.classList.toggle("hidden-as-orb", state.open);
+      pillEl.classList.toggle("recording", state.meeting !== "stop");
+      pillHintEl.classList.toggle("hidden", state.open);
+      btnTogglePill.textContent = state.open ? "Collapse to Pill" : "Open Wheel";
+    }
+
+    function openWheel(animate = true) {
+      state.open = true;
+      wheelClosing = false;
+      clampAnchor();
+      updatePillUI();
+      renderHud();
+      rebuildWheel(animate);
+    }
+
+    function closeWheel() {
+      if (!state.open) return;
+      state.open = false;
+      state.subGroup = null;
+      hoveredIdx = -1;
+      pressedIdx = -1;
+      wheelClosing = true;
+      orb.targetScale = 0.6;
+      subBannerEl.classList.remove("show");
+      confirmEl.classList.remove("show");
+      updatePillUI();
+      renderHud();
+    }
+
+    function attachDragAndClick(el, isOrb) {
+      let drag = null;
+      el.addEventListener("pointerdown", (e) => {
+        if (e.button !== 0) return;
+        e.stopPropagation();
+        el.setPointerCapture(e.pointerId);
+        drag = { id: e.pointerId, sx: e.clientX, sy: e.clientY, ox: state.x, oy: state.y, moved: false };
+      });
+      el.addEventListener("pointermove", (e) => {
+        if (!drag || e.pointerId !== drag.id) return;
+        const dx = e.clientX - drag.sx;
+        const dy = e.clientY - drag.sy;
+        if (!drag.moved && Math.hypot(dx, dy) > 5) {
+          drag.moved = true;
+          el.classList.add("dragging");
+        }
+        if (drag.moved) {
+          state.x = drag.ox + dx;
+          state.y = drag.oy + dy;
+          state.posKey = "";
+          clampAnchor();
+          updatePosButtons();
+          renderHud();
+          if (state.open) rebuildWheel(false);
+        }
+      });
+      el.addEventListener("pointerup", (e) => {
+        if (!drag || e.pointerId !== drag.id) return;
+        const wasMoved = drag.moved;
+        el.classList.remove("dragging");
+        drag = null;
+        if (!wasMoved) {
+          if (isOrb) {
+            if (state.subGroup) {
+              state.subGroup = null;
+              triggerBlink(130);
+              renderHud();
+              rebuildWheel(true);
+            } else {
+              closeWheel();
+            }
+          } else {
+            openWheel(true);
+          }
+        }
+      });
+      el.addEventListener("pointercancel", () => {
+        el.classList.remove("dragging");
+        drag = null;
+      });
+    }
+
+    attachDragAndClick(pillEl, false);
+
+    // =========================================================================
+    // HUD, POSITION PRESETS, BACKDROPS & SHORTCUTS
+    // =========================================================================
+    function renderHud() {
+      const place = analyzePlacement();
+      if (state.mode === "ref") {
+        liveStateEl.innerHTML = `
+          <span class="state-pill"><span class="k">Mode</span><span class="v">Video 1:1 Study</span></span>
+          <span class="state-pill"><span class="k">Selected</span><span class="v">${state.lastConfirmed || "None"}</span></span>
+          <span class="state-pill"><span class="k">Zone</span><span class="v">${place.zone}</span></span>
+        `;
+        return;
+      }
+
+      const isRec = state.meeting !== "stop";
+      liveStateEl.innerHTML = `
+        <span class="state-pill"><span class="k">Model</span><span class="v">${getSubOpt("model", state.model).label}</span></span>
+        <span class="state-pill"><span class="k">Style</span><span class="v">${getSubOpt("mode", state.style).label}</span></span>
+        <span class="state-pill"><span class="k">Lang</span><span class="v">${getSubOpt("lang", state.lang).label}</span></span>
+        <span class="state-pill ${isRec ? "rec" : ""}"><span class="k">Meeting</span><span class="v">${isRec ? state.meeting : "Idle"}</span></span>
+        <span class="state-pill ${state.tts ? "tts" : ""}"><span class="k">TTS</span><span class="v">${state.tts ? "On" : "Off"}</span></span>
+        <span class="state-pill"><span class="k">Grammar</span><span class="v">${state.grammar ? "On" : "Off"}</span></span>
+        <span class="state-pill"><span class="k">Zone</span><span class="v">${place.zone}</span></span>
+      `;
+    }
+
+    function updatePosButtons() {
+      document.querySelectorAll("[data-pos]").forEach((b) => {
+        b.classList.toggle("active", b.dataset.pos === state.posKey);
+      });
+    }
+
+    const POSITIONS = {
+      "center":        () => [window.innerWidth * 0.5, (window.innerHeight - TASKBAR_H) * 0.5],
+      "bottom-center": () => [window.innerWidth * 0.5, window.innerHeight - TASKBAR_H - 36],
+      "top-center":    () => [window.innerWidth * 0.5, topSafeY() + 36],
+      "left-edge":     () => [48, (window.innerHeight - TASKBAR_H) * 0.5],
+      "right-edge":    () => [window.innerWidth - 48, (window.innerHeight - TASKBAR_H) * 0.5],
+      "bottom-left":   () => [48, window.innerHeight - TASKBAR_H - 36],
+      "bottom-right":  () => [window.innerWidth - 48, window.innerHeight - TASKBAR_H - 36],
+    };
+
+    document.querySelectorAll("[data-pos]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const key = btn.dataset.pos;
+        const fn = POSITIONS[key];
+        if (!fn) return;
+        const [nx, ny] = fn();
+        state.x = nx;
+        state.y = ny;
+        state.posKey = key;
+        clampAnchor();
+        updatePosButtons();
+        renderHud();
+        if (!state.open) openWheel(true);
+        else rebuildWheel(true);
+      });
+    });
+
+    document.querySelectorAll("[data-setbg]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        stageEl.dataset.bg = btn.dataset.setbg;
+        document.querySelectorAll("[data-setbg]").forEach((b) => b.classList.toggle("active", b === btn));
+      });
+    });
+
+    document.querySelectorAll(".mode-tab").forEach((tab) => {
+      tab.addEventListener("click", () => setMode(tab.dataset.mode));
+    });
+
+    function setMode(m) {
+      state.mode = m;
+      state.subGroup = null;
+      confirmEl.classList.remove("show");
+      document.querySelectorAll(".mode-tab").forEach((t) => t.classList.toggle("active", t.dataset.mode === m));
+      renderHud();
+      if (state.open) rebuildWheel(true);
+      else openWheel(true);
+    }
+
+    document.getElementById("btn-replay").addEventListener("click", () => {
+      if (!state.open) openWheel(true);
+      else rebuildWheel(true);
+    });
+
+    btnTogglePill.addEventListener("click", () => {
+      if (state.open) closeWheel();
+      else openWheel(true);
+    });
+
+    stageEl.addEventListener("click", (e) => {
+      if (state.open && e.target === stageEl) {
+        if (state.subGroup) {
+          state.subGroup = null;
+          renderHud();
+          rebuildWheel(true);
+        } else {
+          closeWheel();
+        }
+      }
+    });
+
+    window.addEventListener("keydown", (e) => {
+      if (e.key === "r" || e.key === "R") {
+        if (!state.open) openWheel(true);
+        else rebuildWheel(true);
+      } else if (e.key === " ") {
+        e.preventDefault();
+        if (state.open) closeWheel();
+        else openWheel(true);
+      } else if (e.key === "Escape") {
+        if (state.subGroup) {
+          state.subGroup = null;
+          renderHud();
+          rebuildWheel(true);
+        } else {
+          closeWheel();
+        }
+      } else if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+        setMode(state.mode === "sv" ? "ref" : "sv");
+      }
+    });
+
+    window.addEventListener("resize", () => {
+      if (state.posKey && POSITIONS[state.posKey]) {
+        const [nx, ny] = POSITIONS[state.posKey]();
+        state.x = nx;
+        state.y = ny;
+      }
+      clampAnchor();
+      if (state.open) rebuildWheel(false);
+    });
+
+    // =========================================================================
+    // INIT — AUTO-BLOOM ON LOAD JUST LIKE FRAME 1 OF THE VIDEO!
+    // =========================================================================
+    clampAnchor();
+    updatePillUI();
+    renderHud();
+    requestAnimationFrame(tick);
+
+    // Brief 180ms pause showing the orb, then clockwise bloom!
+    openWheel(true);
+  </script>
+</body>
+</html>

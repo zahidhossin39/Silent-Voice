@@ -23,6 +23,7 @@ import { useAnnounceStore } from "./stores/announceStore";
 import { usePipeline } from "./hooks/usePipeline";
 import { useRuntimeSync } from "./hooks/useRuntimeSync";
 import { useAutoVoiceDetection } from "./hooks/useAutoVoiceDetection";
+import { useQuickMenuBridge } from "./services/quickMenuSync";
 import { useResolvedTheme } from "./hooks/useResolvedTheme";
 import { useUpdateStore } from "./stores/updateStore";
 import { isTauri, emitEvent, listenEvent } from "./services/tauriBridge";
@@ -171,6 +172,7 @@ function Dashboard() {
   usePipeline();
   useRuntimeSync();
   useAutoVoiceDetection();
+  useQuickMenuBridge();
 
   useEffect(() => {
     refresh();
