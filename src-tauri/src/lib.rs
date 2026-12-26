@@ -627,6 +627,7 @@ fn set_text_replacements(
 
 #[tauri::command]
 fn set_behavior(
+    app: AppHandle,
     state: State<AppState>,
     toggle_mode: bool,
     input_sensitivity: u32,
@@ -646,29 +647,36 @@ fn set_behavior(
     model_unload_minutes: u32,
     dictation_sound: String,
 ) -> Result<(), String> {
-    let mut cfg = state.config.lock().map_err(|e| e.to_string())?;
-    cfg.toggle_mode = toggle_mode;
-    cfg.input_sensitivity = input_sensitivity.min(100);
-    cfg.inline_proofread = inline_proofread;
-    cfg.inline_rewrites = inline_rewrites;
-    cfg.high_performance = high_performance;
-    cfg.performance_threads = performance_threads;
-    cfg.model_unload_minutes = model_unload_minutes;
-    cfg.proofread_disabled_rules = proofread_disabled_rules;
-    cfg.gector_sensitivity = gector_sensitivity;
-    cfg.proofread_ignore_apps = proofread_ignore_apps
-        .into_iter()
-        .map(|a| a.trim().to_lowercase())
-        .filter(|a| !a.is_empty())
-        .collect();
-    cfg.pill_auto_hide = pill_auto_hide;
-    cfg.append_trailing_space = append_trailing_space;
-    cfg.dictation_sound = dictation_sound;
-    let coedit_was_enabled = cfg.coedit_enabled;
-    cfg.coedit_enabled = coedit_enabled;
-    cfg.chunk_on_silence = chunk_on_silence;
-    cfg.save_audio = save_audio;
-    cfg.audio_clip_limit = audio_clip_limit;
+    let (coedit_was_enabled, prev_auto_hide) = {
+        let mut cfg = state.config.lock().map_err(|e| e.to_string())?;
+        cfg.toggle_mode = toggle_mode;
+        cfg.input_sensitivity = input_sensitivity.min(100);
+        cfg.inline_proofread = inline_proofread;
+        cfg.inline_rewrites = inline_rewrites;
+        cfg.high_performance = high_performance;
+        cfg.performance_threads = performance_threads;
+        cfg.model_unload_minutes = model_unload_minutes;
+        cfg.proofread_disabled_rules = proofread_disabled_rules;
+        cfg.gector_sensitivity = gector_sensitivity;
+        cfg.proofread_ignore_apps = proofread_ignore_apps
+            .into_iter()
+            .map(|a| a.trim().to_lowercase())
+            .filter(|a| !a.is_empty())
+            .collect();
+        let prev_auto_hide = cfg.pill_auto_hide;
+        cfg.pill_auto_hide = pill_auto_hide;
+        cfg.append_trailing_space = append_trailing_space;
+        cfg.dictation_sound = dictation_sound;
+        let coedit_was_enabled = cfg.coedit_enabled;
+        cfg.coedit_enabled = coedit_enabled;
+        cfg.chunk_on_silence = chunk_on_silence;
+        cfg.save_audio = save_audio;
+        cfg.audio_clip_limit = audio_clip_limit;
+        (coedit_was_enabled, prev_auto_hide)
+    };
+    if prev_auto_hide && !pill_auto_hide {
+        system::overlay::on_autohide_setting_changed(&app, false);
+    }
     if coedit_enabled && !coedit_was_enabled {
         std::thread::spawn(coedit::prewarm);
     }

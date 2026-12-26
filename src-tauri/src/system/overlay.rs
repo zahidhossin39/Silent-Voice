@@ -278,23 +278,19 @@ fn is_hwnd_visible(win: &tauri::WebviewWindow) -> bool {
 
 /// Show the overlay and clear the user-hidden + auto-hidden flags.
 ///
-/// On Windows, `autohide_overlay` hides the HWND via `ShowWindow(SW_HIDE)` so
-/// WebView2 keeps `IsVisible = true`. Because `tao` caches `WindowFlags::VISIBLE`
-/// in memory, `win.show()` alone becomes a no-op after `SW_HIDE`. Always call
-/// `SW_SHOWNOACTIVATE` here so dictation and hover-to-peek both wake the pill
-/// reliably with zero focus steal, while still calling `win.show()` when the
-/// pill was manually hidden via `win.hide()`.
+/// On Windows, both manual hide (`hide_overlay`) and idle auto-hide
+/// (`autohide_overlay`) hide the HWND via `ShowWindow(SW_HIDE)` so WebView2
+/// keeps `IsVisible = true`. Waking via `SW_SHOWNOACTIVATE` restores the pill
+/// reliably on every path (dictation, hover-to-peek, tray toggle, settings)
+/// with zero focus steal.
 pub fn show_overlay(app: &AppHandle) {
-    let was_auto_hidden = AUTO_HIDDEN.swap(false, Ordering::SeqCst);
+    AUTO_HIDDEN.store(false, Ordering::SeqCst);
     if let Some(state) = app.try_state::<AppState>() {
         state.overlay_hidden.store(false, Ordering::Relaxed);
     }
     if let Some(win) = app.get_webview_window(OVERLAY_LABEL) {
         #[cfg(windows)]
         {
-            if !was_auto_hidden && !win.is_visible().unwrap_or(false) {
-                let _ = win.show();
-            }
             show_window_noactivate_win32(&win);
         }
         #[cfg(not(windows))]
@@ -415,7 +411,19 @@ pub fn hide_overlay(app: &AppHandle) {
     }
     super::quickwheel::close(app, false);
     if let Some(win) = app.get_webview_window(OVERLAY_LABEL) {
-        let _ = win.hide();
+        hide_window_win32(&win);
+    }
+}
+
+/// Called when the user toggles "Hide pill when idle" in Settings.
+/// If turned OFF while the pill is currently auto-hidden, wake it immediately
+/// (manual "Hide overlay" is still respected).
+pub fn on_autohide_setting_changed(app: &AppHandle, enabled: bool) {
+    if !enabled {
+        mark_active(app);
+        if AUTO_HIDDEN.load(Ordering::Relaxed) {
+            show_overlay(app);
+        }
     }
 }
 
@@ -546,9 +554,6 @@ pub fn ensure_visible(app: &AppHandle) {
     if let Some(win) = app.get_webview_window(OVERLAY_LABEL) {
         #[cfg(windows)]
         {
-            if !win.is_visible().unwrap_or(true) {
-                let _ = win.show();
-            }
             if !is_hwnd_visible(&win) {
                 show_window_noactivate_win32(&win);
             }
