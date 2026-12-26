@@ -277,6 +277,7 @@ export interface Settings {
   popup_surface: PopupSurface;  // card background for the inline-proofread popup
   app_theme: AppTheme;
   quick_wheel_enabled: boolean; // left-click the floating pill to open the circular Petal Iris quick wheel
+  quick_wheel_hotkey: string;   // global shortcut to bloom the quick wheel right under the mouse cursor
   quick_wheel_size: number;     // diameter in logical px (300–560) for the circular quick wheel
   quick_wheel_items: QuickWheelItemId[]; // ordered clockwise controls shown on the quick wheel (3–8)
 }

@@ -1,7 +1,17 @@
 use crate::AppState;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 use std::time::Duration;
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
+
+/// True ONLY when the pill was hidden by the 5-second idle auto-hide timer
+/// (never when the user manually clicked "Hide overlay"). Enables hover-to-peek.
+static AUTO_HIDDEN: AtomicBool = AtomicBool::new(false);
+/// Resting physical center `(x, y)` and DPI scale recorded right before the
+/// pill auto-hides, so brushing the cursor over that spot wakes it up.
+static AUTO_HIDE_SPOT: Mutex<Option<((i32, i32), f64)>> = Mutex::new(None);
+/// Guards against spawning duplicate hover-peek polling tasks.
+static PEEK_WATCHER_RUNNING: AtomicBool = AtomicBool::new(false);
 
 pub const OVERLAY_LABEL: &str = "overlay";
 // OPAQUE pill window. Opaque is the reliability choice: a transparent
@@ -246,8 +256,9 @@ pub fn animate_resize(app: &AppHandle, target_w: f64, target_h: f64) {
     apply_size(&win, target_w, target_h, center);
 }
 
-/// Show the overlay and clear the user-hidden flag.
+/// Show the overlay and clear the user-hidden + auto-hidden flags.
 pub fn show_overlay(app: &AppHandle) {
+    AUTO_HIDDEN.store(false, Ordering::SeqCst);
     if let Some(state) = app.try_state::<AppState>() {
         state.overlay_hidden.store(false, Ordering::Relaxed);
     }
@@ -255,6 +266,102 @@ pub fn show_overlay(app: &AppHandle) {
         let _ = win.show();
         raise_topmost(&win);
     }
+}
+
+#[cfg(windows)]
+fn show_overlay_noactivate(app: &AppHandle) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_SHOWNOACTIVATE};
+    AUTO_HIDDEN.store(false, Ordering::SeqCst);
+    if let Some(state) = app.try_state::<AppState>() {
+        state.overlay_hidden.store(false, Ordering::Relaxed);
+    }
+    if let Some(win) = app.get_webview_window(OVERLAY_LABEL) {
+        if let Ok(handle) = win.hwnd() {
+            unsafe {
+                let _ = ShowWindow(HWND(handle.0 as *mut core::ffi::c_void), SW_SHOWNOACTIVATE);
+            }
+        }
+        let _ = win.show();
+        raise_topmost(&win);
+    }
+}
+
+#[cfg(not(windows))]
+fn show_overlay_noactivate(app: &AppHandle) {
+    show_overlay(app);
+}
+
+#[cfg(windows)]
+fn cursor_pos_phys() -> Option<(i32, i32)> {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+    let mut pt = POINT::default();
+    if unsafe { GetCursorPos(&mut pt).is_ok() } {
+        Some((pt.x, pt.y))
+    } else {
+        None
+    }
+}
+
+#[cfg(not(windows))]
+fn cursor_pos_phys() -> Option<(i32, i32)> {
+    None
+}
+
+fn cursor_near_spot(center: (i32, i32), scale: f64) -> bool {
+    let Some((cx, cy)) = cursor_pos_phys() else {
+        return false;
+    };
+    let rx = (48.0 * scale).round() as i32;
+    let ry = (28.0 * scale).round() as i32;
+    (cx - center.0).abs() <= rx && (cy - center.1).abs() <= ry
+}
+
+fn cursor_near_pill(app: &AppHandle) -> bool {
+    let Some(win) = app.get_webview_window(OVERLAY_LABEL) else {
+        return false;
+    };
+    let Some(center) = current_center(&win) else {
+        return false;
+    };
+    let scale = win.scale_factor().unwrap_or(1.0);
+    cursor_near_spot(center, scale)
+}
+
+/// Lightweight hover-to-peek watcher: active ONLY while the pill is auto-hidden.
+/// Brushing the mouse over the pill's resting spot wakes it right back up; once
+/// the mouse leaves, the 5-second auto-hide countdown resumes cleanly.
+fn spawn_hover_peek_watcher(app: &AppHandle) {
+    if !cfg!(windows) {
+        return;
+    }
+    if PEEK_WATCHER_RUNNING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        while AUTO_HIDDEN.load(Ordering::Relaxed) {
+            tokio::time::sleep(Duration::from_millis(120)).await;
+            if !AUTO_HIDDEN.load(Ordering::Relaxed) {
+                break;
+            }
+            let spot = AUTO_HIDE_SPOT.lock().ok().and_then(|g| *g);
+            let Some((center, scale)) = spot else {
+                break;
+            };
+            if cursor_near_spot(center, scale) {
+                let app2 = app.clone();
+                let _ = app.run_on_main_thread(move || {
+                    show_overlay_noactivate(&app2);
+                    // Wait until cursor moves away, then start the 5s auto-hide timer.
+                    schedule_autohide(&app2);
+                });
+                break;
+            }
+        }
+        PEEK_WATCHER_RUNNING.store(false, Ordering::SeqCst);
+    });
 }
 
 /// Put a topmost window at the top of the always-on-top band.
@@ -283,8 +390,9 @@ pub(crate) fn raise_topmost(win: &tauri::WebviewWindow) {
     let _ = win.set_always_on_top(true);
 }
 
-/// Hide the overlay and set the user-hidden flag (so keep-alive leaves it).
+/// Hide the overlay manually (tray / context menu) and disable hover-to-peek.
 pub fn hide_overlay(app: &AppHandle) {
+    AUTO_HIDDEN.store(false, Ordering::SeqCst);
     if let Some(state) = app.try_state::<AppState>() {
         state.overlay_hidden.store(true, Ordering::Relaxed);
     }
@@ -292,6 +400,24 @@ pub fn hide_overlay(app: &AppHandle) {
     if let Some(win) = app.get_webview_window(OVERLAY_LABEL) {
         let _ = win.hide();
     }
+}
+
+/// Auto-hide the pill after idle timeout, enabling hover-to-peek at its resting spot.
+fn autohide_overlay(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window(OVERLAY_LABEL) {
+        if let Some(center) = current_center(&win) {
+            let scale = win.scale_factor().unwrap_or(1.0);
+            if let Ok(mut spot) = AUTO_HIDE_SPOT.lock() {
+                *spot = Some((center, scale));
+            }
+        }
+        let _ = win.hide();
+    }
+    if let Some(state) = app.try_state::<AppState>() {
+        state.overlay_hidden.store(true, Ordering::Relaxed);
+    }
+    AUTO_HIDDEN.store(true, Ordering::SeqCst);
+    spawn_hover_peek_watcher(app);
 }
 
 /// Toggle overlay visibility (tray menu).
@@ -315,25 +441,45 @@ pub fn mark_active(app: &AppHandle) -> u64 {
         .unwrap_or(0)
 }
 
-/// If "hide the pill when idle" is on, hide it 5s from now.
+/// If "hide the pill when idle" is on, hide it 5s from now — unless a newer
+/// activity supersedes it, the quick wheel is open, or the cursor is hovering
+/// over the pill (in which case we re-check once the cursor leaves).
 pub fn schedule_autohide(app: &AppHandle) {
     let auto_hide = app
         .try_state::<AppState>()
         .and_then(|s| s.config.lock().ok().map(|c| c.pill_auto_hide))
         .unwrap_or(false);
     if !auto_hide {
+        AUTO_HIDDEN.store(false, Ordering::SeqCst);
         return;
     }
     let my_gen = mark_active(app);
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(Duration::from_secs(5)).await;
-        let still_current = app
-            .try_state::<AppState>()
-            .map(|s| s.pill_activity_gen.load(Ordering::SeqCst) == my_gen)
-            .unwrap_or(false);
-        if still_current {
-            hide_overlay(&app);
+        loop {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            let still_current = app
+                .try_state::<AppState>()
+                .map(|s| s.pill_activity_gen.load(Ordering::SeqCst) == my_gen)
+                .unwrap_or(false);
+            if !still_current {
+                return;
+            }
+            // Pause auto-hide while the quick wheel is open or mouse hovers the pill.
+            if super::quickwheel::is_open() || cursor_near_pill(&app) {
+                continue;
+            }
+            let app2 = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                let still_ok = app2
+                    .try_state::<AppState>()
+                    .map(|s| s.pill_activity_gen.load(Ordering::SeqCst) == my_gen)
+                    .unwrap_or(false);
+                if still_ok && !super::quickwheel::is_open() {
+                    autohide_overlay(&app2);
+                }
+            });
+            return;
         }
     });
 }

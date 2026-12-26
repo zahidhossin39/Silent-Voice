@@ -309,9 +309,32 @@ fn apply_size_and_region(win: &tauri::WebviewWindow, size: f64) -> (i32, i32) {
     (phys, phys)
 }
 
-/// Show the circular quickwheel centered over the pill (clamped on-screen).
-pub fn open(app: &AppHandle, size: f64) {
+/// True while the circular quickwheel is currently shown.
+pub fn is_open() -> bool {
+    WHEEL_OPEN.load(Ordering::Relaxed)
+}
+
+#[cfg(windows)]
+fn cursor_pos() -> Option<(i32, i32)> {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+    let mut pt = POINT::default();
+    if unsafe { GetCursorPos(&mut pt).is_ok() } {
+        Some((pt.x, pt.y))
+    } else {
+        None
+    }
+}
+
+#[cfg(not(windows))]
+fn cursor_pos() -> Option<(i32, i32)> {
+    None
+}
+
+fn open_centered_at(app: &AppHandle, size: f64, center: (i32, i32)) {
     let size = clamp_size(size);
+    // Cancel any pending 5-second pill auto-hide timer while the wheel is open.
+    super::overlay::mark_active(app);
     if app.get_webview_window(QUICKWHEEL_LABEL).is_none() {
         if let Err(e) = create_quickwheel(app) {
             crate::logging::log_error("quickwheel", &format!("create failed: {e}"));
@@ -323,7 +346,6 @@ pub fn open(app: &AppHandle, size: f64) {
     };
 
     let (phys_w, phys_h) = apply_size_and_region(&win, size);
-    let center = super::overlay::pill_center(app).unwrap_or((600, 500));
     let (x, y) = clamp_to_monitor(&win, center, phys_w, phys_h);
     let _ = win.set_position(tauri::PhysicalPosition::new(x, y));
 
@@ -333,6 +355,26 @@ pub fn open(app: &AppHandle, size: f64) {
     let _ = win.emit("quickwheel://open", size);
     show_instant_active(&win);
     super::overlay::raise_topmost(&win);
+}
+
+/// Show the circular quickwheel centered over the pill (clamped on-screen).
+pub fn open(app: &AppHandle, size: f64) {
+    let center = super::overlay::pill_center(app).unwrap_or((600, 500));
+    open_centered_at(app, size, center);
+}
+
+/// Global shortcut toggle: bloom the circular quickwheel right under the mouse
+/// cursor anywhere on screen (even when the pill is auto-hidden), or close it
+/// if already open.
+pub fn toggle_at_cursor(app: &AppHandle, size: f64) {
+    if is_open() {
+        close(app, true);
+        return;
+    }
+    let center = cursor_pos()
+        .or_else(|| super::overlay::pill_center(app))
+        .unwrap_or((600, 500));
+    open_centered_at(app, size, center);
 }
 
 /// Hide the circular quickwheel immediately with zero DWM transition ghost.
@@ -350,6 +392,8 @@ pub fn close(app: &AppHandle, restore_focus: bool) {
         if restore_focus {
             focus_external_window(&win);
         }
+        // Resume the 5-second auto-hide countdown if Hide pill when idle is on.
+        super::overlay::schedule_autohide(app);
     }
 }
 

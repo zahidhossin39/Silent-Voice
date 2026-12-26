@@ -41,6 +41,10 @@ pub struct RuntimeConfig {
     pub jump_hotkey: String,
     /// The jump key is switched on (Shortcuts page toggle).
     pub jump_enabled: bool,
+    /// Opens the circular quick wheel right under the mouse cursor.
+    pub quick_wheel_hotkey: String,
+    pub quick_wheel_enabled: bool,
+    pub quick_wheel_size: f64,
     // When false, whisper.cpp gets `-ng` (force CPU). When true, the sidecar
     // uses its GPU backend if the bundled binary was built with one.
     pub use_gpu: bool,
@@ -167,6 +171,9 @@ impl Default for RuntimeConfig {
             paste_last_hotkey: "Alt+Shift+Z".into(),
             jump_hotkey: "Alt+Shift+G".into(),
             jump_enabled: true,
+            quick_wheel_hotkey: "Alt+Shift+Q".into(),
+            quick_wheel_enabled: true,
+            quick_wheel_size: 420.0,
             use_gpu: false,
             vocabulary: String::new(),
             use_vocabulary: true,
@@ -814,9 +821,10 @@ fn picker_took(app: &AppHandle, shortcut: &Shortcut, state: ShortcutState) -> bo
     // Report the key by the name the page uses (the saved setting string).
     let name = app.try_state::<AppState>().and_then(|s| {
         let c = s.config.lock().ok()?;
-        let found = [&c.hotkey, &c.paste_last_hotkey, &c.tts_hotkey, &c.jump_hotkey]
+        let found = [&c.hotkey, &c.paste_last_hotkey, &c.tts_hotkey, &c.jump_hotkey, &c.quick_wheel_hotkey]
             .into_iter()
             .filter(|h| *h != &c.jump_hotkey || c.jump_enabled)
+            .filter(|h| *h != &c.quick_wheel_hotkey || c.quick_wheel_enabled)
             .find(|h| Shortcut::from_str(h).map_or(false, |s| s == *shortcut))
             .cloned();
         found
@@ -906,6 +914,60 @@ fn set_jump_hotkey(app: AppHandle, state: State<AppState>, accelerator: String, 
     let mut c = state.config.lock().map_err(|e| e.to_string())?;
     c.jump_hotkey = accelerator;
     c.jump_enabled = true;
+    Ok(())
+}
+
+/// Register or unregister the global shortcut that blooms the circular quick
+/// wheel directly under the mouse cursor anywhere on screen.
+#[tauri::command]
+fn set_quick_wheel_hotkey(
+    app: AppHandle,
+    state: State<AppState>,
+    accelerator: String,
+    enabled: bool,
+    size: f64,
+) -> Result<(), String> {
+    let (prev, was_enabled) = {
+        let mut c = state.config.lock().map_err(|e| e.to_string())?;
+        c.quick_wheel_size = size;
+        (c.quick_wheel_hotkey.clone(), c.quick_wheel_enabled)
+    };
+    let new = Shortcut::from_str(&accelerator)
+        .map_err(|_| format!("'{accelerator}' isn't a key combination Silent Voice can use."))?;
+    let gs = app.global_shortcut();
+    if !enabled {
+        for k in [&prev, &accelerator] {
+            if let Ok(s) = Shortcut::from_str(k) {
+                if gs.is_registered(s) {
+                    let _ = gs.unregister(s);
+                }
+            }
+        }
+        let mut c = state.config.lock().map_err(|e| e.to_string())?;
+        c.quick_wheel_hotkey = accelerator;
+        c.quick_wheel_enabled = false;
+        return Ok(());
+    }
+    if prev == accelerator && was_enabled && gs.is_registered(new) {
+        return Ok(());
+    }
+    if let Err(e) = gs.register(new) {
+        crate::logging::log_error("hotkey", &format!("could not register quick wheel key '{accelerator}': {e}"));
+        let keep = if prev == accelerator || !was_enabled {
+            String::new()
+        } else {
+            format!(" Still using {prev}.")
+        };
+        return Err(format!("{accelerator} is already used by Windows or another app.{keep}"));
+    }
+    if prev != accelerator {
+        if let Ok(s) = Shortcut::from_str(&prev) {
+            let _ = gs.unregister(s);
+        }
+    }
+    let mut c = state.config.lock().map_err(|e| e.to_string())?;
+    c.quick_wheel_hotkey = accelerator;
+    c.quick_wheel_enabled = true;
     Ok(())
 }
 
@@ -1897,9 +1959,23 @@ pub fn run() {
                         .try_state::<AppState>()
                         .and_then(|s| s.config.lock().ok().map(|c| c.jump_hotkey.clone()))
                         .unwrap_or_default();
+                    let (qw_hotkey, qw_enabled, qw_size) = app
+                        .try_state::<AppState>()
+                        .and_then(|s| {
+                            s.config.lock().ok().map(|c| {
+                                (c.quick_wheel_hotkey.clone(), c.quick_wheel_enabled, c.quick_wheel_size)
+                            })
+                        })
+                        .unwrap_or_else(|| ("Alt+Shift+Q".into(), true, 420.0));
                     if Shortcut::from_str(&paste_last).map_or(false, |s| s == *shortcut) {
                         if let ShortcutState::Pressed = event.state() {
                             hotkey::paste_last();
+                        }
+                    } else if qw_enabled
+                        && Shortcut::from_str(&qw_hotkey).map_or(false, |s| s == *shortcut)
+                    {
+                        if let ShortcutState::Pressed = event.state() {
+                            system::quickwheel::toggle_at_cursor(app, qw_size);
                         }
                     } else if Shortcut::from_str(&jump).map_or(false, |s| s == *shortcut) {
                         #[cfg(windows)]
@@ -2221,6 +2297,7 @@ pub fn run() {
             set_hotkey,
             set_paste_last_hotkey,
             set_jump_hotkey,
+            set_quick_wheel_hotkey,
             preview_dictation_sound,
             set_tts,
             tts_read_selection,

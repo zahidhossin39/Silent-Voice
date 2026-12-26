@@ -132,6 +132,7 @@ export const DEFAULT_SETTINGS: Settings = {
   popup_surface: "dark",
   app_theme: "orange",
   quick_wheel_enabled: true,
+  quick_wheel_hotkey: "Alt+Shift+Q",
   quick_wheel_size: 420,
   quick_wheel_items: [
     "model",
@@ -342,6 +343,9 @@ export const useSettingsStore = create<SettingsState>()(
         }
         if (!isValidAccelerator(mergedSettings.tts_hotkey)) {
           mergedSettings.tts_hotkey = DEFAULT_SETTINGS.tts_hotkey;
+        }
+        if (!isValidAccelerator(mergedSettings.quick_wheel_hotkey)) {
+          mergedSettings.quick_wheel_hotkey = DEFAULT_SETTINGS.quick_wheel_hotkey;
         }
         if (
           typeof mergedSettings.quick_wheel_size !== "number" ||

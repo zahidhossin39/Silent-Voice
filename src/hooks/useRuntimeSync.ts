@@ -13,6 +13,7 @@ import {
   setHotkey,
   setPasteLastHotkey,
   setJumpHotkey,
+  setQuickWheelHotkey,
   setPopupTheme,
   setPopupSurface,
   listenEvent,
@@ -95,6 +96,9 @@ export function useRuntimeSync() {
   const pasteLastHotkey = useSettingsStore((s) => s.settings.paste_last_hotkey);
   const jumpHotkey = useSettingsStore((s) => s.settings.jump_hotkey);
   const jumpEnabled = useSettingsStore((s) => s.settings.jump_enabled);
+  const quickWheelHotkey = useSettingsStore((s) => s.settings.quick_wheel_hotkey);
+  const quickWheelEnabled = useSettingsStore((s) => s.settings.quick_wheel_enabled);
+  const quickWheelSize = useSettingsStore((s) => s.settings.quick_wheel_size);
   const ttsHotkey = useSettingsStore((s) => s.settings.tts_hotkey);
   const ttsEnabled = useSettingsStore((s) => s.settings.tts_enabled);
   const autoStart = useSettingsStore((s) => s.settings.auto_start);
@@ -205,6 +209,12 @@ export function useRuntimeSync() {
   useEffect(() => {
     void syncShortcut("jump", () => setJumpHotkey(jumpHotkey, jumpKeyOn({ jump_enabled: jumpEnabled, inline_proofread: inlineProofread })));
   }, [jumpHotkey, jumpEnabled, inlineProofread]);
+
+  useEffect(() => {
+    void syncShortcut("quick_wheel", () =>
+      setQuickWheelHotkey(quickWheelHotkey, quickWheelEnabled, quickWheelSize)
+    );
+  }, [quickWheelHotkey, quickWheelEnabled, quickWheelSize]);
 
   useEffect(() => {
     setPopupTheme(popupTheme);

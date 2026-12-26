@@ -27,12 +27,14 @@ export default function Shortcuts() {
     paste_last: "Paste last dictation",
     tts: "Read selected text aloud",
     jump: "Jump to the next mistake",
+    quick_wheel: "Open quick wheel",
   };
   const current: Record<ShortcutKind, string> = {
     hotkey: s.hotkey,
     paste_last: s.paste_last_hotkey,
     tts: s.tts_hotkey,
     jump: s.jump_hotkey,
+    quick_wheel: s.quick_wheel_hotkey,
   };
 
   const pick = async (kind: ShortcutKind, accel: string) => {
@@ -63,6 +65,7 @@ export default function Shortcuts() {
     paste_last: DEFAULT_SETTINGS.paste_last_hotkey,
     tts: DEFAULT_SETTINGS.tts_hotkey,
     jump: DEFAULT_SETTINGS.jump_hotkey,
+    quick_wheel: DEFAULT_SETTINGS.quick_wheel_hotkey,
   };
   const changed = (Object.keys(defaults) as ShortcutKind[]).filter((k) => current[k] !== defaults[k]);
   const resetAll = async () => {
@@ -148,6 +151,28 @@ export default function Shortcuts() {
                   onPick={(v) => void pick("tts", v)}
                   openSignal={reopenFor("tts")}
                   disabled={!s.tts_enabled}
+                />
+              }
+            />
+            <Row
+              title="Open quick wheel"
+              desc="Blooms the circular quick wheel right under your mouse cursor anywhere on screen. Press again to close."
+              status={statusFor("quick_wheel", s.quick_wheel_enabled)}
+              error={s.quick_wheel_enabled ? errorFor("quick_wheel") : undefined}
+              control={
+                <Toggle
+                  label="Open quick wheel"
+                  checked={s.quick_wheel_enabled}
+                  onChange={(v) => set({ quick_wheel_enabled: v })}
+                />
+              }
+              keys={
+                <KeyCapture
+                  label="Open quick wheel"
+                  value={s.quick_wheel_hotkey}
+                  onPick={(v) => void pick("quick_wheel", v)}
+                  openSignal={reopenFor("quick_wheel")}
+                  disabled={!s.quick_wheel_enabled}
                 />
               }
             />

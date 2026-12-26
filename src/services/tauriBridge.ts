@@ -482,6 +482,16 @@ export async function setJumpHotkey(accelerator: string, enabled = true): Promis
   await invoke<void>("set_jump_hotkey", { accelerator, enabled });
 }
 
+/** Global shortcut to bloom the circular quick wheel right under the mouse cursor. */
+export async function setQuickWheelHotkey(
+  accelerator: string,
+  enabled = true,
+  size = 420
+): Promise<void> {
+  if (!isTauri()) return;
+  await invoke<void>("set_quick_wheel_hotkey", { accelerator, enabled, size });
+}
+
 /** Rejects when the hotkey can't be registered; the voice is stored anyway. */
 export async function setTts(voiceId: string, hotkey: string, enabled: boolean): Promise<void> {
   if (!isTauri()) return;
