@@ -9,6 +9,7 @@ import type {
   NotetakerSettings,
 } from "../types";
 import { BUILTIN_MODES } from "../services/modes";
+import { applyAppTheme } from "../services/appThemes";
 import { createTauriStorage } from "./tauriStorage";
 
 // Proofread-as-you-type puts underlines in OTHER apps' text fields, which is
@@ -185,7 +186,16 @@ export const useSettingsStore = create<SettingsState>()(
       snippets: [],
       appProfiles: [],
       setSettings: (patch) =>
-        set((s) => ({ settings: { ...s.settings, ...patch } })),
+        set((s) => {
+          const next = { ...s.settings, ...patch };
+          if (
+            typeof document !== "undefined" &&
+            ("app_theme" in patch || "custom_accent_color" in patch)
+          ) {
+            applyAppTheme(next.app_theme, next.custom_accent_color);
+          }
+          return { settings: next };
+        }),
       togglePinnedStt: (id) =>
         set((s) => {
           const current = s.settings.pinned_stt || [];

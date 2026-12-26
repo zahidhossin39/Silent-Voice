@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { hexToRgb, normalizeHex, rgbToHex } from "../../services/appThemes";
+import { applyAppTheme, hexToRgb, normalizeHex, rgbToHex } from "../../services/appThemes";
 
 function rgbToHsv(r: number, g: number, b: number): [number, number, number] {
   const rn = r / 255;
@@ -56,6 +56,8 @@ interface ColorWheelPickerProps {
 export default function ColorWheelPicker({ value, onChange }: ColorWheelPickerProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const draggingRef = useRef(false);
+  const saveTimerRef = useRef<number | null>(null);
+  const latestHexRef = useRef(normalizeHex(value));
 
   const normalized = normalizeHex(value);
   const [r0, g0, b0] = hexToRgb(normalized);
@@ -63,6 +65,12 @@ export default function ColorWheelPicker({ value, onChange }: ColorWheelPickerPr
 
   const [hsv, setHsv] = useState<[number, number, number]>([h0, s0, Math.max(0.3, v0)]);
   const [hexDraft, setHexDraft] = useState(normalized);
+
+  useEffect(() => {
+    return () => {
+      if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
+    };
+  }, []);
 
   // Sync external hex changes (e.g. clicking a quick swatch or settings sync)
   useEffect(() => {
@@ -120,15 +128,34 @@ export default function ColorWheelPicker({ value, onChange }: ColorWheelPickerPr
     ctx.putImageData(img, 0, 0);
   }, [val]);
 
-  const emitHsv = (nextH: number, nextS: number, nextV: number) => {
+  const commitHex = (hex: string, immediate = false) => {
+    latestHexRef.current = hex;
+    // Apply CSS variables immediately for 60fps live recoloring without waiting
+    // on async Tauri store writes or cross-component React effects.
+    applyAppTheme("custom", hex);
+    if (saveTimerRef.current) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    if (immediate) {
+      onChange(hex);
+    } else {
+      saveTimerRef.current = window.setTimeout(() => {
+        saveTimerRef.current = null;
+        onChange(latestHexRef.current);
+      }, 80);
+    }
+  };
+
+  const emitHsv = (nextH: number, nextS: number, nextV: number, immediate = false) => {
     setHsv([nextH, nextS, nextV]);
     const [r, g, b] = hsvToRgb(nextH, nextS, nextV);
     const hex = rgbToHex(r, g, b);
     setHexDraft(hex);
-    onChange(hex);
+    commitHex(hex, immediate);
   };
 
-  const pickFromPointer = (clientX: number, clientY: number) => {
+  const pickFromPointer = (clientX: number, clientY: number, immediate = false) => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const rect = canvas.getBoundingClientRect();
@@ -140,7 +167,7 @@ export default function ColorWheelPicker({ value, onChange }: ColorWheelPickerPr
     let deg = (Math.atan2(dy, dx) * 180) / Math.PI;
     if (deg < 0) deg += 360;
     const nextSat = Math.min(1, Math.hypot(dx, dy) / radius);
-    emitHsv(deg, nextSat, val);
+    emitHsv(deg, nextSat, val, immediate);
   };
 
   const rad = (hue * Math.PI) / 180;
@@ -160,17 +187,23 @@ export default function ColorWheelPicker({ value, onChange }: ColorWheelPickerPr
           onPointerDown={(e) => {
             draggingRef.current = true;
             e.currentTarget.setPointerCapture(e.pointerId);
-            pickFromPointer(e.clientX, e.clientY);
+            pickFromPointer(e.clientX, e.clientY, false);
           }}
           onPointerMove={(e) => {
             if (!draggingRef.current) return;
-            pickFromPointer(e.clientX, e.clientY);
+            pickFromPointer(e.clientX, e.clientY, false);
           }}
           onPointerUp={() => {
-            draggingRef.current = false;
+            if (draggingRef.current) {
+              draggingRef.current = false;
+              commitHex(latestHexRef.current, true);
+            }
           }}
           onPointerCancel={() => {
-            draggingRef.current = false;
+            if (draggingRef.current) {
+              draggingRef.current = false;
+              commitHex(latestHexRef.current, true);
+            }
           }}
           aria-label="Accent color wheel"
         />

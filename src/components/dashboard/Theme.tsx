@@ -5,7 +5,8 @@ import ThemeSwitch from "../shared/ThemeSwitch";
 import PetalQuickMenu from "../overlay/PetalQuickMenu";
 import ColorWheelPicker from "./ColorWheelPicker";
 import { DEFAULT_SETTINGS, useSettingsStore } from "../../stores/settingsStore";
-import { APP_THEMES, contrastOnAccent, normalizeHex } from "../../services/appThemes";
+import { APP_THEMES, applyAppTheme, contrastOnAccent, normalizeHex } from "../../services/appThemes";
+import { emitEvent } from "../../services/tauriBridge";
 import {
   QUICK_WHEEL_CATALOG,
   QUICK_WHEEL_MAX_ITEMS,
@@ -185,6 +186,17 @@ export default function Theme() {
         120
   );
 
+  const selectAccent = (id: typeof appTheme, hex?: string) => {
+    const resolvedHex = hex ? normalizeHex(hex) : normalizeHex(customAccent);
+    applyAppTheme(id, resolvedHex);
+    void emitEvent("app-theme://changed", { id, customHex: resolvedHex });
+    setSettings(
+      id === "custom"
+        ? { app_theme: "custom", custom_accent_color: resolvedHex }
+        : { app_theme: id }
+    );
+  };
+
   return (
     <Page
       title="Appearance"
@@ -240,7 +252,7 @@ export default function Theme() {
             return (
               <button
                 key={t.id}
-                onClick={() => setSettings({ app_theme: t.id })}
+                onClick={() => selectAccent(t.id)}
                 aria-pressed={selected}
                 className={`group flex items-center gap-3 rounded-xl border px-3.5 py-3 text-left transition ${
                   selected
@@ -273,7 +285,7 @@ export default function Theme() {
             return (
               <button
                 type="button"
-                onClick={() => setSettings({ app_theme: "custom", custom_accent_color: hex })}
+                onClick={() => selectAccent("custom", hex)}
                 aria-pressed={selected}
                 className={`group flex items-center gap-3 rounded-xl border px-3.5 py-3 text-left transition ${
                   selected
@@ -311,9 +323,7 @@ export default function Theme() {
         {appTheme === "custom" && (
           <ColorWheelPicker
             value={customAccent}
-            onChange={(hex) =>
-              setSettings({ app_theme: "custom", custom_accent_color: hex })
-            }
+            onChange={(hex) => selectAccent("custom", hex)}
           />
         )}
       </section>
