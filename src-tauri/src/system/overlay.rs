@@ -1,11 +1,17 @@
 use crate::AppState;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Mutex;
-use std::time::Duration;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 
 #[cfg(windows)]
 use std::sync::atomic::AtomicIsize;
+
+/// Monotonic milliseconds since first overlay call (for blur grace windows).
+fn now_ms() -> u64 {
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_millis() as u64
+}
 
 /// True while the circular Petal Iris quick-menu is expanded. Keeps the
 /// `Moved` listener from overwriting the user's saved pill position with the
@@ -15,6 +21,9 @@ static RADIAL_OPEN: AtomicBool = AtomicBool::new(false);
 /// 2s keep-alive loop doesn't prematurely show an un-painted frame.
 static RESHAPING: AtomicBool = AtomicBool::new(false);
 static REVEAL_GEN: AtomicU64 = AtomicU64::new(0);
+/// Ignore `Focused(false)` until this monotonic timestamp so the Win32
+/// `SW_HIDE -> SW_SHOW -> set_focus` sequence never bounce-closes the wheel.
+static BLUR_GRACE_UNTIL: AtomicU64 = AtomicU64::new(0);
 /// The pill's physical center right before expanding into the radial wheel,
 /// restored on close so edge-clamping never makes the pill drift.
 static SAVED_PILL_CENTER: Mutex<Option<(i32, i32)>> = Mutex::new(None);
@@ -151,7 +160,10 @@ pub fn create_overlay(app: &AppHandle) -> tauri::Result<()> {
             }
         }
         tauri::WindowEvent::Focused(false) => {
-            if RADIAL_OPEN.load(Ordering::Relaxed) && !RESHAPING.load(Ordering::Relaxed) {
+            if RADIAL_OPEN.load(Ordering::Relaxed)
+                && !RESHAPING.load(Ordering::Relaxed)
+                && now_ms() >= BLUR_GRACE_UNTIL.load(Ordering::Relaxed)
+            {
                 let _ = win_clone.emit("overlay://blur", ());
             }
         }
@@ -402,22 +414,46 @@ fn show_window_noactivate(win: &tauri::WebviewWindow) {
     let _ = win.show();
 }
 
+#[cfg(windows)]
+fn show_window_active(win: &tauri::WebviewWindow) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{SetForegroundWindow, ShowWindow, SW_SHOW};
+    let Ok(handle) = win.hwnd() else { return };
+    let hwnd = HWND(handle.0 as *mut core::ffi::c_void);
+    unsafe {
+        let _ = ShowWindow(hwnd, SW_SHOW);
+        let _ = SetForegroundWindow(hwnd);
+    }
+}
+
+#[cfg(not(windows))]
+fn show_window_active(win: &tauri::WebviewWindow) {
+    let _ = win.show();
+    let _ = win.set_focus();
+}
+
 /// Reveal the overlay after an atomic reshape once the frontend has swapped its
 /// DOM for the new size. Safe to call multiple times (idempotent).
 pub fn reveal_overlay(app: &AppHandle, focus: bool) {
     REVEAL_GEN.fetch_add(1, Ordering::SeqCst);
-    RESHAPING.store(false, Ordering::SeqCst);
     let hidden = app
         .try_state::<AppState>()
         .map(|s| s.overlay_hidden.load(Ordering::Relaxed))
         .unwrap_or(false);
     if hidden {
+        RESHAPING.store(false, Ordering::SeqCst);
         return;
     }
     let Some(win) = app.get_webview_window(OVERLAY_LABEL) else {
+        RESHAPING.store(false, Ordering::SeqCst);
         return;
     };
     if focus {
+        // Grant a short blur-ignore grace window BEFORE clearing RESHAPING so
+        // any stale WM_ACTIVATE(WA_INACTIVE) from the SW_HIDE step can never
+        // bounce-close the freshly opened wheel.
+        BLUR_GRACE_UNTIL.store(now_ms() + 300, Ordering::SeqCst);
+        show_window_active(&win);
         let _ = win.show();
         raise_topmost(&win);
         let _ = win.set_focus();
@@ -425,6 +461,7 @@ pub fn reveal_overlay(app: &AppHandle, focus: bool) {
         show_window_noactivate(&win);
         raise_topmost(&win);
     }
+    RESHAPING.store(false, Ordering::SeqCst);
 }
 
 /// Safety fallback so a hidden reshaping window can never stay invisible if JS

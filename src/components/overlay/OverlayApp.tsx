@@ -56,6 +56,7 @@ export default function OverlayApp() {
   // Petal Iris menu while dragging > 4px moves the pill natively.
   const dragRef = useRef<{ x: number; y: number; dragged: boolean } | null>(null);
   const radialOpenRef = useRef(false);
+  const radialOpenedAtRef = useRef(0);
   const transitioningRef = useRef(false);
   const revealTimerRef = useRef<number | null>(null);
   const snapshotRef = useRef(snapshot);
@@ -99,6 +100,7 @@ export default function OverlayApp() {
       applyDocBg(true);
       await setOverlayMode(size, size, true);
       radialOpenRef.current = true;
+      radialOpenedAtRef.current = performance.now();
       setRadialOpen(true);
       scheduleReveal(true, 26);
     } finally {
@@ -190,7 +192,10 @@ export default function OverlayApp() {
   // Auto-dismiss Petal Iris when clicking outside the circular dial.
   useEffect(() => {
     const un = listenEvent<void>("overlay://blur", () => {
-      if (radialOpenRef.current) {
+      if (
+        radialOpenRef.current &&
+        performance.now() - radialOpenedAtRef.current > 300
+      ) {
         void closeRadial();
       }
     });
