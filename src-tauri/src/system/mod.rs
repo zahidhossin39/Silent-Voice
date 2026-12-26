@@ -30,6 +30,7 @@ pub mod job;
 pub mod lint_worker;
 pub mod notice;
 pub mod overlay;
+pub mod quickwheel;
 pub mod paste;
 pub mod secure_field;
 // Before the FFI modules: defines the `c_layout!` macro they use.

@@ -10,6 +10,7 @@ import History from "./components/dashboard/History";
 import Guide from "./components/dashboard/Guide";
 import Theme from "./components/dashboard/Theme";
 import OverlayApp from "./components/overlay/OverlayApp";
+import QuickWheelApp from "./components/overlay/QuickWheelApp";
 import SquiggleOverlay from "./components/overlay/SquiggleOverlay";
 import SquigglePopup from "./components/overlay/SquigglePopup";
 import NoticeCard from "./components/overlay/NoticeCard";
@@ -68,6 +69,7 @@ export default function App() {
   // The transparent overlay window loads the same bundle with ?view=overlay.
   const view = new URLSearchParams(window.location.search).get("view");
   const isOverlay = view === "overlay";
+  const isQuickWheel = view === "quickwheel";
 
   const theme = useResolvedTheme();
   const appTheme = useSettingsStore((s) => s.settings.app_theme);
@@ -86,12 +88,15 @@ export default function App() {
     // The pill is a separate window with its own store instance, so a live
     // change here never reaches it — broadcast so it recolors too. Only the
     // main window emits (the overlay just listens) to avoid an echo loop.
-    if (!isOverlay) emitEvent("app-theme://changed", appTheme);
-  }, [appTheme, isOverlay]);
+    if (!isOverlay && !isQuickWheel) emitEvent("app-theme://changed", appTheme);
+  }, [appTheme, isOverlay, isQuickWheel]);
   useEffect(() => useSettingsStore.persist.onFinishHydration(() => setHydrated(true)), []);
 
   if (isOverlay) {
     return <OverlayApp />;
+  }
+  if (isQuickWheel) {
+    return <QuickWheelApp />;
   }
   if (view === "squiggle") {
     return <SquiggleOverlay />;

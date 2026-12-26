@@ -44,23 +44,33 @@ export async function setOverlaySize(w: number, h: number): Promise<void> {
   }
 }
 
-/** Resize the overlay window and switch between pill/rect and circular radial dial. */
-export async function setOverlayMode(w: number, h: number, circular: boolean): Promise<void> {
+/** Open the dedicated circular Petal Iris quick-wheel centered over the pill. */
+export async function openQuickWheel(size: number): Promise<void> {
   if (!isTauri()) return;
   try {
-    await invoke<void>("set_overlay_mode", { width: w, height: h, circular });
+    await invoke<void>("open_quickwheel", { size });
   } catch (e) {
-    console.warn("set_overlay_mode failed", e);
+    console.warn("open_quickwheel failed", e);
   }
 }
 
-/** Reveal the overlay after an atomic reshape once the new view is painted. */
-export async function revealOverlay(focus = false): Promise<void> {
+/** Hide the dedicated circular quick-wheel instantly (zero DWM ghost). */
+export async function closeQuickWheel(restoreFocus = true): Promise<void> {
   if (!isTauri()) return;
   try {
-    await invoke<void>("reveal_overlay", { focus });
+    await invoke<void>("close_quickwheel", { restoreFocus });
   } catch (e) {
-    console.warn("reveal_overlay failed", e);
+    console.warn("close_quickwheel failed", e);
+  }
+}
+
+/** Pre-size (or live-resize) the dedicated circular quick-wheel window. */
+export async function resizeQuickWheel(size: number): Promise<void> {
+  if (!isTauri()) return;
+  try {
+    await invoke<void>("resize_quickwheel", { size });
+  } catch (e) {
+    console.warn("resize_quickwheel failed", e);
   }
 }
 

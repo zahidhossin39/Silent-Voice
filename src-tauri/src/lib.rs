@@ -1699,13 +1699,18 @@ fn set_overlay_size(app: AppHandle, width: f64, height: f64) {
 }
 
 #[tauri::command]
-fn set_overlay_mode(app: AppHandle, width: f64, height: f64, circular: bool) {
-    system::overlay::set_shape_and_size(&app, width, height, circular);
+fn open_quickwheel(app: AppHandle, size: f64) {
+    system::quickwheel::open(&app, size);
 }
 
 #[tauri::command]
-fn reveal_overlay(app: AppHandle, focus: bool) {
-    system::overlay::reveal_overlay(&app, focus);
+fn close_quickwheel(app: AppHandle, restore_focus: Option<bool>) {
+    system::quickwheel::close(&app, restore_focus.unwrap_or(true));
+}
+
+#[tauri::command]
+fn resize_quickwheel(app: AppHandle, size: f64) {
+    system::quickwheel::set_size(&app, size);
 }
 
 #[tauri::command]
@@ -1958,6 +1963,7 @@ pub fn run() {
             transcripts::mark_interrupted();
             tray::build_tray(app.handle())?;
             overlay::create_overlay(app.handle())?;
+            let _ = system::quickwheel::create_quickwheel(app.handle());
             logging::log_info("app", "tray and overlay ready");
 
             // Transcribe-a-file check on a real file, no UI needed: waits for the
@@ -2250,8 +2256,9 @@ pub fn run() {
             notice_open_settings,
             show_overlay,
             set_overlay_size,
-            set_overlay_mode,
-            reveal_overlay,
+            open_quickwheel,
+            close_quickwheel,
+            resize_quickwheel,
             open_dashboard_route,
             hf::hf_search_models,
             hf::hf_model_details,

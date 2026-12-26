@@ -17,6 +17,7 @@ import {
   listenEvent,
   meetingStart,
   meetingStop,
+  resizeQuickWheel,
   transcriptsList,
   type Transcript,
 } from "./tauriBridge";
@@ -272,6 +273,10 @@ export function useQuickMenuBridge(): void {
   const providers = useSettingsStore((s) => s.providers);
   const downloaded = useModelStore((s) => s.downloaded);
   const historyCount = useHistoryStore((s) => s.entries.length);
+
+  useEffect(() => {
+    void resizeQuickWheel(wheelSize);
+  }, [wheelSize]);
 
   useEffect(() => {
     let meetingRec = false;
