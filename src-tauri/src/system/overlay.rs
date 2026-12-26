@@ -282,7 +282,6 @@ fn show_overlay_noactivate(app: &AppHandle) {
                 let _ = ShowWindow(HWND(handle.0 as *mut core::ffi::c_void), SW_SHOWNOACTIVATE);
             }
         }
-        let _ = win.show();
         raise_topmost(&win);
     }
 }
@@ -402,8 +401,36 @@ pub fn hide_overlay(app: &AppHandle) {
     }
 }
 
+/// True when the user explicitly clicked "Hide overlay" (manual hide, not auto-hide).
+fn is_manually_hidden(app: &AppHandle) -> bool {
+    let hidden = app
+        .try_state::<AppState>()
+        .map(|s| s.overlay_hidden.load(Ordering::Relaxed))
+        .unwrap_or(false);
+    hidden && !AUTO_HIDDEN.load(Ordering::Relaxed)
+}
+
+#[cfg(windows)]
+fn hide_window_win32(win: &tauri::WebviewWindow) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE};
+    if let Ok(handle) = win.hwnd() {
+        unsafe {
+            let _ = ShowWindow(HWND(handle.0 as *mut core::ffi::c_void), SW_HIDE);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn hide_window_win32(win: &tauri::WebviewWindow) {
+    let _ = win.hide();
+}
+
 /// Auto-hide the pill after idle timeout, enabling hover-to-peek at its resting spot.
 fn autohide_overlay(app: &AppHandle) {
+    if is_manually_hidden(app) {
+        return;
+    }
     if let Some(win) = app.get_webview_window(OVERLAY_LABEL) {
         if let Some(center) = current_center(&win) {
             let scale = win.scale_factor().unwrap_or(1.0);
@@ -411,7 +438,9 @@ fn autohide_overlay(app: &AppHandle) {
                 *spot = Some((center, scale));
             }
         }
-        let _ = win.hide();
+        // Symmetry with SW_SHOWNOACTIVATE: keep WebView2 IsVisible intact so
+        // hover-to-peek can wake the pill with zero focus steal.
+        hide_window_win32(&win);
     }
     if let Some(state) = app.try_state::<AppState>() {
         state.overlay_hidden.store(true, Ordering::Relaxed);
@@ -445,6 +474,9 @@ pub fn mark_active(app: &AppHandle) -> u64 {
 /// activity supersedes it, the quick wheel is open, or the cursor is hovering
 /// over the pill (in which case we re-check once the cursor leaves).
 pub fn schedule_autohide(app: &AppHandle) {
+    if is_manually_hidden(app) {
+        return;
+    }
     let auto_hide = app
         .try_state::<AppState>()
         .and_then(|s| s.config.lock().ok().map(|c| c.pill_auto_hide))

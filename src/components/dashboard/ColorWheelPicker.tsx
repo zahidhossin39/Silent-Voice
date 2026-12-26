@@ -175,6 +175,15 @@ export default function ColorWheelPicker({ value, onChange }: ColorWheelPickerPr
   const puckY = WHEEL_PX / 2 + Math.sin(rad) * sat * (WHEEL_PX / 2 - 2);
   const [pureR, pureG, pureB] = hsvToRgb(hue, sat, 1);
   const fullBrightHex = rgbToHex(pureR, pureG, pureB);
+  const [cr, cg, cb] = hexToRgb(normalized).map((v) => {
+    const s = v / 255;
+    return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+  });
+  const relLum = 0.2126 * cr + 0.7152 * cg + 0.0722 * cb;
+  const isLightMode =
+    typeof document !== "undefined" &&
+    document.documentElement.classList.contains("theme-light");
+  const lowLightContrast = isLightMode && relLum > 0.72;
 
   return (
     <div className="mt-3 flex flex-col gap-5 rounded-xl border border-sv-accent/40 bg-sv-surface p-4 sm:flex-row sm:items-center">
@@ -263,6 +272,11 @@ export default function ColorWheelPicker({ value, onChange }: ColorWheelPickerPr
               className="w-24 rounded-lg border border-sv-border bg-sv-surface-2 px-2.5 py-1.5 font-mono text-xs text-sv-text focus:border-sv-accent focus:outline-none"
             />
           </label>
+          {lowLightContrast && (
+            <span className="text-[11px] text-sv-warn">
+              Very light — pick a richer color for Light mode
+            </span>
+          )}
         </div>
 
         <div>
